@@ -185,15 +185,15 @@ services:
           cpus: "${LIMIT_FRONTEND_CPUS:-0.5}"
           memory: ${LIMIT_FRONTEND_MEM:-256m}
 
-  # Monitoramento dos containers (CPU, memória, rede, logs). Fica só em 127.0.0.1 por padrão: acesse por
-  # túnel SSH (ssh -L 9443:127.0.0.1:9443 servidor) ou defina PORTAINER_BIND=0.0.0.0 para expor.
+  # Monitoramento dos containers (CPU, memória, rede, logs). Aceita qualquer IP por padrão; para
+  # restringir, defina PORTAINER_BIND=127.0.0.1 (e use túnel SSH) ou limite a porta no firewall.
   # ATENÇÃO: o acesso ao docker.sock equivale a root no host; crie o admin logo no primeiro acesso.
   portainer:
     image: portainer/portainer-ce:lts
     container_name: ${CONTAINER_PREFIX:-netanalyzer}-portainer
     restart: unless-stopped
     ports:
-      - "${PORTAINER_BIND:-127.0.0.1}:${PORTAINER_HTTPS_PORT:-9443}:9443"
+      - "${PORTAINER_BIND:-0.0.0.0}:${PORTAINER_HTTPS_PORT:-9443}:9443"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - fwaudit_portainer:/data

@@ -208,6 +208,11 @@ SERVER_HOSTNAME="$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)"
 ensure_env FRONTEND_HTTPS_PORT "${DEF_HTTPS}"
 ensure_env TLS_IPS "${SERVER_IPS}"
 ensure_env TLS_HOSTNAMES "${SERVER_HOSTNAME}"
+# Portainer (monitoramento dos containers): acessível de qualquer IP, usuário e senha gerados na instalação
+ensure_env PORTAINER_BIND "0.0.0.0"
+ensure_env PORTAINER_HTTPS_PORT "9443"
+ensure_env PORTAINER_ADMIN_USER "admin"
+ensure_env PORTAINER_ADMIN_PASS "$(random_secret 20)"
 
 # ---------------------------------------------------------------------------
 # Dimensionamento do PostgreSQL pela memória do servidor
@@ -281,6 +286,9 @@ FORTIGATE_UDP_PORT="$(env_value FORTIGATE_UDP_PORT "${DEF_FG_UDP}")"
 CONTAINER_PREFIX="$(env_value CONTAINER_PREFIX "${CONTAINER_PREFIX}")"
 PG_USER_EFFECTIVE="$(env_value POSTGRES_USER "fwaudit")"
 PG_DB_EFFECTIVE="$(env_value POSTGRES_DB "fwaudit")"
+PORTAINER_HTTPS_PORT="$(env_value PORTAINER_HTTPS_PORT "9443")"
+PORTAINER_ADMIN_USER="$(env_value PORTAINER_ADMIN_USER "admin")"
+PORTAINER_ADMIN_PASS="$(env_value PORTAINER_ADMIN_PASS "")"
 
 # ---------------------------------------------------------------------------
 # 4. Firewall do Ubuntu (somente se o UFW estiver ativo)
@@ -290,7 +298,8 @@ if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q "Sta
   $SUDO ufw allow "${FRONTEND_HTTPS_PORT}/tcp" comment "NetAnalyzer ${ENVIRONMENT} Web UI HTTPS" >/dev/null
   $SUDO ufw allow "${SONICWALL_UDP_PORT}/udp" comment "NetAnalyzer ${ENVIRONMENT} SonicWall Syslog" >/dev/null
   $SUDO ufw allow "${FORTIGATE_UDP_PORT}/udp" comment "NetAnalyzer ${ENVIRONMENT} FortiGate Syslog" >/dev/null
-  echo "Portas liberadas: ${FRONTEND_HTTPS_PORT}/tcp, ${SONICWALL_UDP_PORT}/udp, ${FORTIGATE_UDP_PORT}/udp"
+  $SUDO ufw allow "${PORTAINER_HTTPS_PORT}/tcp" comment "NetAnalyzer ${ENVIRONMENT} Portainer" >/dev/null
+  echo "Portas liberadas: ${PORTAINER_HTTPS_PORT}/tcp (Portainer), ${FRONTEND_HTTPS_PORT}/tcp, ${SONICWALL_UDP_PORT}/udp, ${FORTIGATE_UDP_PORT}/udp"
 else
   info "UFW inativo ou ausente: nenhuma regra de firewall alterada"
 fi
@@ -337,6 +346,24 @@ if ! $ALL_HEALTHY; then
   fail "Deploy incompleto. Corrija o problema acima e execute ./deploy.sh novamente."
 fi
 
+# Portainer: cria o administrador com o usuário/senha do .env (só funciona na primeira vez)
+PORTAINER_NOTE=""
+if [ -n "$PORTAINER_ADMIN_PASS" ] && command -v curl >/dev/null 2>&1; then
+  PORTAINER_CODE=""
+  for _ in $(seq 1 20); do
+    PORTAINER_CODE="$(curl -sk -o /dev/null -w '%{http_code}' -X POST "https://127.0.0.1:${PORTAINER_HTTPS_PORT}/api/users/admin/init" \
+      -H 'Content-Type: application/json' \
+      -d "{\"Username\":\"${PORTAINER_ADMIN_USER}\",\"Password\":\"${PORTAINER_ADMIN_PASS}\"}" 2>/dev/null || true)"
+    case "$PORTAINER_CODE" in 200|204|303|409) break ;; esac
+    sleep 3
+  done
+  case "$PORTAINER_CODE" in
+    200|204) PORTAINER_NOTE="criado agora" ;;
+    303|409) PORTAINER_NOTE="administrador já existia: use a senha definida antes (a do .env pode não valer se foi trocada)" ;;
+    *) PORTAINER_NOTE="não consegui criar o administrador automaticamente: crie-o no primeiro acesso" ;;
+  esac
+fi
+
 # ---------------------------------------------------------------------------
 # 6. Resumo
 # ---------------------------------------------------------------------------
@@ -351,6 +378,11 @@ echo "  Certificado:       gerado localmente. Para o navegador deixar de avisar,
 echo "                     baixe ${PANEL_URL}/netanalyzer-ca.crt (aceite o aviso só para baixar) e instale como"
 echo "                     'Autoridade de Certificação Raiz Confiável'"
 [ -n "$CA_FINGERPRINT" ] && echo "                     Impressão digital (SHA-256) da CA: ${CA_FINGERPRINT}"
+echo "  Portainer:         https://${SERVER_IP}:${PORTAINER_HTTPS_PORT}   (monitor dos containers; certificado próprio do Portainer)"
+if [ -n "$PORTAINER_ADMIN_PASS" ]; then
+  echo "    Usuário:         ${PORTAINER_ADMIN_USER}"
+  echo "    Senha:           ${PORTAINER_ADMIN_PASS}   (${PORTAINER_NOTE:-também está em .env})"
+fi
 echo "  Syslog SonicWall:  ${SERVER_IP} porta UDP ${SONICWALL_UDP_PORT}"
 echo "  Syslog FortiGate:  ${SERVER_IP} porta UDP ${FORTIGATE_UDP_PORT}"
 if $CREATED_ENV; then
@@ -367,4 +399,4 @@ echo "  Atualizar depois:  ./deploy.sh $( [ "$ENVIRONMENT" = "hml" ] && echo "hm
 echo "  Ver logs:          ${DOCKER} compose logs -f"
 echo "  Backup do banco:   ${DOCKER} exec -t ${CONTAINER_PREFIX}-db pg_dump -U ${PG_USER_EFFECTIVE} ${PG_DB_EFFECTIVE} > backup-netanalyzer-\$(date +%F).sql"
 echo
-warn "O painel usa HTTPS com certificado local (CA própria): importe a CA nos navegadores dos administradores e mantenha o acesso restrito à rede interna ou VPN."
+warn "O painel usa HTTPS com certificado local (CA própria): importe a CA nos navegadores dos administradores e mantenha o acesso restrito à rede interna ou VPN. O Portainer (porta ${PORTAINER_HTTPS_PORT}) aceita qualquer IP: restrinja no firewall/security group às redes de administração."
