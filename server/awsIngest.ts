@@ -13,7 +13,8 @@ import type { FirewallSiteRecord } from './types.ts';
 import type { SyslogEvent } from '../shared/types.ts';
 
 export const DEFAULT_AWS_POLL_SECONDS = 60;
-const MAX_FILES_PER_RUN = 100;
+const MAX_FILES_PER_RUN = 300;
+const S3_CONCURRENCY = 6;
 const MAX_RUN_MS = 50_000;
 const APPEND_CHUNK = 20_000;
 const CW_MAX_EVENTS_PER_RUN = 100_000;
@@ -138,23 +139,50 @@ export function createAwsIngestor(deps: AwsIngestDeps) {
         ? { ...src.cursor, recentKeys: [...src.cursor.recentKeys] }
         : { lastModifiedMs: 0, recentKeys: [] };
 
-      for (const obj of listed.objects) {
-        if (Date.now() - startedMs > budget) {
+      // Baixa e converte vários arquivos ao mesmo tempo (a rede é o gargalo), mas entrega ao motor
+      // e avança o ponto de leitura na ordem cronológica, para o cursor nunca pular arquivos.
+      type Fetched = { events: SyslogEvent[]; dl: number; error?: unknown };
+      const fetchOne = async (obj: (typeof listed.objects)[number]): Promise<Fetched> => {
+        try {
+          const { text, bytes: dl } = await getObjectText(client, src.bucket, obj.key);
+          const parsed = parseAwsObject(src.type, text, { nowMs: Date.now(), region: src.region, onSkip: deps.recordSkipped }).events;
+          return { events: parsed, dl };
+        } catch (error) {
+          return { events: [], dl: 0, error };
+        }
+      };
+      const inflight = new Map<number, Promise<Fetched>>();
+      let nextToStart = 0;
+      const launch = () => {
+        while (nextToStart < listed.objects.length && inflight.size < S3_CONCURRENCY && Date.now() - startedMs <= budget) {
+          const i = nextToStart;
+          nextToStart += 1;
+          inflight.set(i, fetchOne(listed.objects[i]));
+        }
+      };
+
+      for (let idx = 0; idx < listed.objects.length; idx += 1) {
+        const obj = listed.objects[idx];
+        launch();
+        const job = inflight.get(idx);
+        if (!job) {
           pending += listed.objects.length - files;
           break;
         }
+        const fetched = await job;
+        inflight.delete(idx);
         let parsedEvents: SyslogEvent[] = [];
-        try {
-          const { text, bytes: dl } = await getObjectText(client, src.bucket, obj.key);
-          bytes += dl;
-          parsedEvents = parseAwsObject(src.type, text, { nowMs: Date.now(), region: src.region, onSkip: deps.recordSkipped }).events;
-        } catch (err) {
+        if (fetched.error) {
+          const err = fetched.error;
           const e = err as { name?: string; $metadata?: unknown };
           // Falha de AWS/rede: interrompe e tenta de novo no próximo ciclo. Arquivo corrompido: pula.
           if (e?.$metadata || e?.name === 'TimeoutError' || /ECONN|ENOTFOUND|ETIMEDOUT/.test(String((err as Error).message))) {
             throw err;
           }
           deps.log.error(`Arquivo ${obj.key} ignorado (conteúdo inválido)`, err instanceof Error ? err.message : String(err));
+        } else {
+          bytes += fetched.dl;
+          parsedEvents = fetched.events;
         }
         if (parsedEvents.length) {
           parsedEvents.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
@@ -262,13 +290,13 @@ export function createAwsIngestor(deps: AwsIngestDeps) {
   }
 
   async function runDue(site: FirewallSiteRecord): Promise<void> {
-    for (const src of dueSources(site, Date.now())) {
-      try {
-        await syncSource(site, src);
-      } catch {
-        // registrado no status
-      }
-    }
+    await Promise.all(
+      dueSources(site, Date.now()).map((src) =>
+        syncSource(site, src).catch(() => {
+          // registrado no status
+        })
+      )
+    );
   }
 
   return { syncSource, syncSite, runDue, dueSources, isRunning: (siteId: string, srcId: string) => running.has(`${siteId}:${srcId}`) };

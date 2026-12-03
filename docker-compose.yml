@@ -48,6 +48,11 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: "${LIMIT_DB_CPUS:-1.5}"
+          memory: ${LIMIT_DB_MEM:-2g}
 
   backend-sonicwall:
     build:
@@ -77,6 +82,11 @@ services:
       - fwaudit_sonicwall_data:/app/data
     networks:
       - fwaudit_net
+    deploy:
+      resources:
+        limits:
+          cpus: "${LIMIT_BACKEND_CPUS:-1.0}"
+          memory: ${LIMIT_BACKEND_MEM:-1g}
 
   backend-fortigate:
     build:
@@ -106,6 +116,11 @@ services:
       - fwaudit_fortigate_data:/app/data
     networks:
       - fwaudit_net
+    deploy:
+      resources:
+        limits:
+          cpus: "${LIMIT_BACKEND_CPUS:-1.0}"
+          memory: ${LIMIT_BACKEND_MEM:-1g}
 
   backend-aws:
     build:
@@ -133,6 +148,11 @@ services:
       - fwaudit_aws_data:/app/data
     networks:
       - fwaudit_net
+    deploy:
+      resources:
+        limits:
+          cpus: "${LIMIT_AWS_CPUS:-1.5}"
+          memory: ${LIMIT_AWS_MEM:-1536m}
 
   frontend:
     build:
@@ -159,8 +179,35 @@ services:
       - fwaudit_certs:/etc/nginx/certs
     networks:
       - fwaudit_net
+    deploy:
+      resources:
+        limits:
+          cpus: "${LIMIT_FRONTEND_CPUS:-0.5}"
+          memory: ${LIMIT_FRONTEND_MEM:-256m}
+
+  # Monitoramento dos containers (CPU, memória, rede, logs). Fica só em 127.0.0.1 por padrão: acesse por
+  # túnel SSH (ssh -L 9443:127.0.0.1:9443 servidor) ou defina PORTAINER_BIND=0.0.0.0 para expor.
+  # ATENÇÃO: o acesso ao docker.sock equivale a root no host; crie o admin logo no primeiro acesso.
+  portainer:
+    image: portainer/portainer-ce:lts
+    container_name: ${CONTAINER_PREFIX:-netanalyzer}-portainer
+    restart: unless-stopped
+    ports:
+      - "${PORTAINER_BIND:-127.0.0.1}:${PORTAINER_HTTPS_PORT:-9443}:9443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - fwaudit_portainer:/data
+    networks:
+      - fwaudit_net
+    deploy:
+      resources:
+        limits:
+          cpus: "${LIMIT_PORTAINER_CPUS:-0.5}"
+          memory: ${LIMIT_PORTAINER_MEM:-256m}
 
 volumes:
+  fwaudit_portainer:
+    driver: local
   fwaudit_pgdata:
     driver: local
   fwaudit_sonicwall_data:
