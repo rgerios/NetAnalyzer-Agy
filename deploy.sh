@@ -351,8 +351,10 @@ PORTAINER_NOTE=""
 if [ -n "$PORTAINER_ADMIN_PASS" ] && command -v curl >/dev/null 2>&1; then
   PORTAINER_CODE=""
   for _ in $(seq 1 20); do
+    # Versões novas do Portainer exigem o setup token, impresso nos logs do container (cabeçalho X-Setup-Token)
+    PORTAINER_TOKEN="$($DOCKER compose logs portainer 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -o 'setup_token=[0-9a-f]*' | tail -n 1 | cut -d= -f2 || true)"
     PORTAINER_CODE="$(curl -sk -o /dev/null -w '%{http_code}' -X POST "https://127.0.0.1:${PORTAINER_HTTPS_PORT}/api/users/admin/init" \
-      -H 'Content-Type: application/json' \
+      -H 'Content-Type: application/json' -H "X-Setup-Token: ${PORTAINER_TOKEN}" \
       -d "{\"Username\":\"${PORTAINER_ADMIN_USER}\",\"Password\":\"${PORTAINER_ADMIN_PASS}\"}" 2>/dev/null || true)"
     case "$PORTAINER_CODE" in 200|204|303|409) break ;; esac
     sleep 3
@@ -360,7 +362,7 @@ if [ -n "$PORTAINER_ADMIN_PASS" ] && command -v curl >/dev/null 2>&1; then
   case "$PORTAINER_CODE" in
     200|204) PORTAINER_NOTE="criado agora" ;;
     303|409) PORTAINER_NOTE="administrador já existia: use a senha definida antes (a do .env pode não valer se foi trocada)" ;;
-    *) PORTAINER_NOTE="não consegui criar o administrador automaticamente: crie-o no primeiro acesso" ;;
+    *) PORTAINER_NOTE="não consegui criar o administrador automaticamente: crie-o na tela inicial (token: ${DOCKER} compose logs portainer | grep setup_token)" ;;
   esac
 fi
 
