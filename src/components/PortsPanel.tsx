@@ -124,24 +124,24 @@ export function PortsRanking({
                       : 'border-transparent hover:bg-[var(--fw-bg)]'
                   }`}
                 >
-                  <div className="flex items-baseline justify-between gap-3 text-xs">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs">
                     <span className="font-medium text-[var(--fw-heading)]">
                       <span className="font-mono">{protoLabel(p)}</span>
                       {p.service && <span className="ml-1.5 font-normal text-[var(--fw-text-muted)]">{p.service}</span>}
                     </span>
-                    <span className="text-[var(--fw-text-muted)] tabular-nums whitespace-nowrap">
+                    <span className="text-[var(--fw-text-muted)] tabular-nums min-w-0">
                       {p.connections.toLocaleString('pt-BR')} conexões
                       {p.blocked > 0 && <span className="text-red-600"> · {p.blocked.toLocaleString('pt-BR')} bloq.</span>}
                       {p.bytes > 0 && <> · {formatBytes(p.bytes)}</>}
                       {p.sources > 0 && <> · {p.sources.toLocaleString('pt-BR')} orig.</>}
                     </span>
                   </div>
-                  <div className="mt-1 h-1.5 rounded bg-[var(--fw-border)] overflow-hidden">
+                  <div className="mt-1 h-1.5 rounded-full bg-[var(--fw-border)] overflow-hidden">
                     <div
-                      className="h-full"
+                      className="h-full rounded-full"
                       style={{
                         width: `${Math.max(2, (p.connections / max) * 100)}%`,
-                        background: p.blocked > p.connections / 2 ? '#ef4444' : 'var(--fw-accent)',
+                        background: p.blocked > p.connections / 2 ? 'linear-gradient(90deg,#ef4444,#f97316)' : 'linear-gradient(90deg,#3b82f6,#22d3ee)',
                       }}
                     />
                   </div>

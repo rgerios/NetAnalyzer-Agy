@@ -41,6 +41,30 @@ const segment = (active: boolean) =>
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : 'nunca');
 
+/** Mini-gráfico das últimas leituras do relatório (some até haver 2 pontos). */
+function Sparkline({ values, color }: { values: number[]; color: string }) {
+  if (values.length < 2) return <div className="mt-2 h-7" aria-hidden="true" />;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const w = 120;
+  const h = 28;
+  const pts = values.map((v, i) => `${((i / (values.length - 1)) * w).toFixed(1)},${(h - 3 - ((v - min) / span) * (h - 6)).toFixed(1)}`);
+  const id = `spk-${color.replace('#', '')}`;
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="mt-2 h-7 w-full" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor={color} stopOpacity=".35" />
+          <stop offset="1" stopColor={color} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <polygon points={`0,${h} ${pts.join(' ')} ${w},${h}`} fill={`url(#${id})`} />
+      <polyline points={pts.join(' ')} fill="none" stroke={color} strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" style={{ filter: `drop-shadow(0 0 3px ${color})` }} vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
 export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorViewProps) {
   const [minutes, setMinutes] = useState(15);
   const [mode, setMode] = useState<MapMode>('realtime');
@@ -73,6 +97,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
   const [batch, setBatch] = useState<FlowBatch | null>(null);
   const sinceRef = useRef<string | null>(null);
   const batchId = useRef(0);
+  const [history, setHistory] = useState<Array<{ connections: number; countries: number; blocked: number; threat: number }>>([]);
   const [liveStats, setLiveStats] = useState({ conns: 0, blocked: 0, threat: 0 });
 
   const load = useCallback(
@@ -172,6 +197,12 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
     () => (selected ? (report?.ips ?? []).filter((i) => i.country === selected) : []),
     [report, selected]
   );
+  useEffect(() => {
+    if (!report) return;
+    const tt = report.totals;
+    setHistory((h) => [...h, { connections: tt.connections, countries: tt.countries, blocked: tt.blocked, threat: tt.threatConnections }].slice(-30));
+  }, [report?.generatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const maxCountry = report?.countries[0]?.connections ?? 0;
   const t = report?.totals;
   const bases = intel?.ready ?? false;
@@ -213,7 +244,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
             setDstPort(dstPortInput.trim());
           }}
         >
-          <PortFilterInput value={dstPortInput} onChange={setDstPortInput} className="w-64 !py-1.5" />
+          <PortFilterInput value={dstPortInput} onChange={setDstPortInput} className="w-52 !py-1.5" />
           <button type="submit" className="px-3 py-1.5 text-xs font-medium text-white bg-[var(--fw-accent)] rounded-md hover:bg-[var(--fw-accent-hover)]">
             Filtrar porta
           </button>
@@ -226,12 +257,8 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
           />
         </form>
         {report && (
-          <p className="text-xs text-[var(--fw-text-muted)]" title={report.origin.ip ? `Detectado pelo IP público ${report.origin.ip}` : 'Sem IP público detectado: assumido Brasil'}>
+          <p className="text-xs text-[var(--fw-text-muted)]" title={report.origin.source === 'fallback' ? 'Sem IP público detectado: assumido Brasil' : report.origin.source === 'region' ? 'Pela região configurada' : `Detectado pelo IP público ${report.origin.ip}`}>
             {vendor === 'aws' ? 'Região AWS em' : 'Firewall em'} <strong className="text-[var(--fw-heading)]">{flagEmoji(report.origin.country)} {countryName(report.origin.country)}</strong>
-            <span className="text-[var(--fw-text-subtle)]">
-              {' '}
-              ({report.origin.source === 'fallback' ? 'padrão' : report.origin.source === 'region' ? 'pela região configurada' : `detectado por ${report.origin.ip}`})
-            </span>
           </p>
         )}
         <div className="md:ml-auto flex items-center gap-2">
@@ -288,15 +315,16 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         {[
-          { label: 'Conexões externas', value: fmt(t?.connections ?? 0), hint: `${fmt(report?.publicIps ?? 0)} IPs públicos` },
-          { label: 'Países', value: fmt(t?.countries ?? 0), hint: t?.unknownConnections ? `${fmt(t.unknownConnections)} sem país` : 'todos localizados' },
-          { label: 'Bloqueadas', value: fmt(t?.blocked ?? 0), hint: 'drop / deny / reset' },
-          { label: 'Contato com ameaça', value: fmt(t?.threatConnections ?? 0), hint: 'blacklist, botnet ou Tor', danger: (t?.threatConnections ?? 0) > 0 },
+          { label: 'Conexões externas', value: fmt(t?.connections ?? 0), hint: `${fmt(report?.publicIps ?? 0)} IPs públicos`, key: 'connections', color: '#38bdf8' },
+          { label: 'Países', value: fmt(t?.countries ?? 0), hint: t?.unknownConnections ? `${fmt(t.unknownConnections)} sem país` : 'todos localizados', key: 'countries', color: '#2dd4bf' },
+          { label: 'Bloqueadas', value: fmt(t?.blocked ?? 0), hint: `${t && t.connections > 0 ? Math.round((t.blocked / t.connections) * 100) : 0}% · drop / deny / reset`, key: 'blocked', color: '#fbbf24' },
+          { label: 'Contato com ameaça', value: fmt(t?.threatConnections ?? 0), hint: 'blacklist, botnet ou Tor', key: 'threat', color: '#f87171', danger: (t?.threatConnections ?? 0) > 0 },
         ].map((c) => (
-          <div key={c.label} className="bg-white border border-[var(--fw-border)] rounded-lg p-3">
-            <p className="text-[11px] text-[var(--fw-text-muted)]">{c.label}</p>
-            <p className={`text-xl font-semibold tabular-nums ${c.danger ? 'text-red-600' : 'text-[var(--fw-heading)]'}`}>{c.value}</p>
+          <div key={c.label} className="glass-card overflow-hidden p-3" style={{ ['--glow' as string]: c.color }}>
+            <p className="eyebrow">{c.label}</p>
+            <p className={`mt-1 text-2xl font-semibold tabular-nums ${c.danger ? 'text-red-500' : 'text-[var(--fw-heading)]'}`}>{c.value}</p>
             <p className="text-[11px] text-[var(--fw-text-subtle)]">{c.hint}</p>
+            <Sparkline values={history.map((h) => h[c.key as keyof typeof h])} color={c.color} />
           </div>
         ))}
       </div>
@@ -345,19 +373,35 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
               />
             )
           )}
-          <p className="mt-2 text-[11px] text-[var(--fw-text-muted)]">
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-[var(--fw-text-muted)]">
             {mode === 'realtime' ? (
               <>
-                <strong>Cada ponto é uma conexão real</strong> do seu log, saindo do firewall (ponto azul) para o país do IP de destino, na ordem em que ocorreu
-                (exibida com ~5 s de atraso{batch && batch.sampleEvery > 1 ? `; 1 ponto = ${batch.sampleEvery} conexões, por haver muitas` : ''}). Azul = liberada e
-                chega ao destino; âmbar = <strong>bloqueada</strong>, morre no meio do caminho; vermelho = destino em lista de ameaça. A espessura da linha mostra a
-                participação do país no período. Agora: {fmt(liveStats.conns)} novas conexões · {fmt(liveStats.blocked)} bloqueadas · {fmt(liveStats.threat)} para ameaças.{' '}
+                <span className="chip-pill"><span className="dot" style={{ background: '#38bdf8' }} />Liberada</span>
+                <span className="chip-pill"><span className="dot" style={{ background: '#fbbf24' }} />Bloqueada</span>
+                <span className="chip-pill"><span className="dot" style={{ background: '#ef4444' }} />Ameaça</span>
+                <span className="tabular-nums">
+                  Agora: {fmt(liveStats.conns)} novas · {fmt(liveStats.blocked)} bloqueadas · {fmt(liveStats.threat)} ameaças
+                </span>
               </>
             ) : (
-              'Cor do país = volume de conexões (quente = mais). Pontos vermelhos marcam os destinos, posicionados no centro do país (a base é por país, não por cidade). '
+              <span>Cor do país = volume de conexões (quente = mais). Pontos vermelhos marcam os destinos.</span>
             )}
-            {dim === '3d' ? 'Arraste o globo para girar; clique em um país para ver os IPs.' : 'Clique em um país para ver os IPs.'}
-          </p>
+          </div>
+          <details className="mt-2 text-[11px] text-[var(--fw-text-muted)]">
+            <summary className="cursor-pointer select-none font-medium text-[var(--fw-accent-mid)]">Como ler o mapa</summary>
+            <p className="mt-1">
+              {mode === 'realtime' ? (
+                <>
+                  <strong>Cada ponto é uma conexão real</strong> do seu log, saindo do firewall (ponto azul) para o país do IP de destino, na ordem em que ocorreu (exibida com
+                  ~5 s de atraso{batch && batch.sampleEvery > 1 ? `; 1 ponto = ${batch.sampleEvery} conexões, por haver muitas` : ''}). Âmbar = <strong>bloqueada</strong>,
+                  morre no meio do caminho. A espessura da linha mostra a participação do país no período.{' '}
+                </>
+              ) : (
+                'A base é por país, não por cidade: os pontos ficam no centro do país. '
+              )}
+              {dim === '3d' ? 'Arraste o globo para girar; clique em um país para ver os IPs.' : 'Clique em um país para ver os IPs.'}
+            </p>
+          </details>
         </section>
 
         <aside className="space-y-4">
