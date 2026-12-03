@@ -446,3 +446,7 @@ fast-forward merge. Details in [`RELEASE.md`](RELEASE.md). Deployment guide: [`D
 Built for people who read logs so that others don't have to. 🛡️
 
 </div>
+
+### 📊 Container monitoring (Portainer)
+
+`docker compose up -d` also starts **Portainer CE** to watch CPU, memory, network and logs of every container. It listens only on `127.0.0.1:9443` by default; reach it via `ssh -L 9443:127.0.0.1:9443 <server>` and open `https://localhost:9443` (create the admin on first access). Set `PORTAINER_BIND=0.0.0.0` to expose it. Each container has a resource limit (override in `.env`): `LIMIT_DB_CPUS/MEM` (1.5 / 2g), `LIMIT_BACKEND_CPUS/MEM` (1.0 / 1g, SonicWall and FortiGate), `LIMIT_AWS_CPUS/MEM` (1.5 / 1536m), `LIMIT_FRONTEND_CPUS/MEM` (0.5 / 256m), `LIMIT_PORTAINER_CPUS/MEM` (0.5 / 256m).

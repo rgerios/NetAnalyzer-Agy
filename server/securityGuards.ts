@@ -67,6 +67,7 @@ const BLOCKED_INTERNAL_HOSTS = new Set([
   'backend-fortigate',
   'backend-aws',
   'frontend',
+  'portainer',
   'metadata',
   'metadata.google.internal',
   'instance-data',
