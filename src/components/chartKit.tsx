@@ -1,0 +1,104 @@
+/** Primitivos visuais compartilhados pelos gráficos de todos os ambientes (AWS, SonicWall e FortiGate). */
+import { useEffect, useState, type ReactElement } from 'react';
+
+/** Degradês das séries (do início ao fim da linha): azul → ciano, âmbar e vermelho → rosa. */
+export const GRAD = {
+  requests: ['#3b82f6', '#22d3ee'],
+  p95: ['#ffb020', '#ff7a1a'],
+  errors: ['#ff5a4f', '#ff7aa8'],
+  teal: ['#14b8a6', '#5eead4'],
+  violet: ['#8b5cf6', '#c4b5fd'],
+} as const;
+
+/** Anima só na primeira exibição: nas atualizações (modo TV) o gráfico troca os dados sem "piscar". */
+export function useIntroAnimation(ms = 1100): boolean {
+  const [intro, setIntro] = useState(true);
+  useEffect(() => {
+    const t = setTimeout(() => setIntro(false), ms);
+    return () => clearTimeout(t);
+  }, [ms]);
+  return intro;
+}
+
+export const AXIS_TICK = { fontSize: 10, fill: 'var(--fw-text-faint)' } as const;
+
+/** Linha chata (todos os valores iguais) tem altura zero e some com degradê por caixa: usa cor sólida. */
+export const strokeFor = (id: string, values: Array<number | null>, fallback: string): string =>
+  new Set(values.filter((v) => v !== null)).size > 1 ? `url(#${id})` : fallback;
+
+export interface TipRow { dataKey?: string | number; value?: number | string | null; payload?: Record<string, unknown> & { t?: string } }
+
+/** Dica flutuante de vidro: horário no topo e uma linha por série com marcador luminoso. */
+export function ChartTip({ active, payload, rows, title }: { active?: boolean; payload?: TipRow[]; title?: (row: Record<string, unknown>) => string; rows: Record<string, { name: string; color: string; fmt: (v: number) => string }> }) {
+  if (!active || !payload?.length) return null;
+  const items = payload.filter((p) => p.value !== null && p.value !== undefined && rows[String(p.dataKey)]);
+  if (items.length === 0) return null;
+  return (
+    <div className="chart-tip">
+      <div className="text-[11px] mb-1.5" style={{ color: '#94a3b8' }}>{title ? title(payload[0]?.payload ?? {}) : payload[0]?.payload?.t}</div>
+      {items.map((p) => {
+        const r = rows[String(p.dataKey)];
+        return (
+          <div key={String(p.dataKey)} className="flex items-center gap-2 py-0.5">
+            <span className="glow-dot" style={{ ['--c' as string]: r.color }} />
+            <span style={{ color: '#cbd5e1' }}>{r.name}</span>
+            <span className="ml-auto pl-4 font-semibold tabular-nums">{r.fmt(Number(p.value))}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Marcador do valor mais recente: ponto branco com anel pulsante e um selo com o valor, à esquerda do ponto. */
+export function latestMarker(text: string, color: string) {
+  const w = text.length * 6.6 + 18;
+  return function Marker(p: { cx?: number; cy?: number }): ReactElement<SVGElement> {
+    const { cx = 0, cy = 0 } = p;
+    return (
+      <g>
+        <circle cx={cx} cy={cy} r={5} fill="none" stroke={color} strokeWidth={1.5} className="pulse-ring" />
+        <rect x={cx - w - 12} y={cy - 28} width={w} height={22} rx={11} fill={color} />
+        <text x={cx - w / 2 - 12} y={cy - 13} textAnchor="middle" fontSize={11} fontWeight={700} fill="#04210f" className="tabular-nums">{text}</text>
+        <circle cx={cx} cy={cy} r={5} fill="#fff" stroke={color} strokeWidth={2.5} />
+      </g>
+    );
+  };
+}
+
+/** Legenda em chips, como nos painéis de referência: marcador luminoso, nome e valor atual. */
+export function ChipLegend({ items }: { items: Array<{ color: string; label: string; value?: string }> }) {
+  return (
+    <div className="flex flex-wrap gap-2 pb-2">
+      {items.map((i) => (
+        <span key={i.label} className="chip-pill" style={{ ['--c' as string]: i.color }}>
+          <span className="dot" />
+          {i.label}
+          {i.value && <b className="tabular-nums" style={{ color: i.color }}>{i.value}</b>}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+export function SeriesDefs({ id, series }: { id: string; series: Array<{ key: keyof typeof GRAD; fill?: boolean }> }) {
+  return (
+    <defs>
+      {series.map(({ key, fill }) => (
+        <g key={key}>
+          <linearGradient id={`${key}-s-${id}`} x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stopColor={GRAD[key][0]} />
+            <stop offset="100%" stopColor={GRAD[key][1]} />
+          </linearGradient>
+          <linearGradient id={`${key}-f-${id}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={GRAD[key][0]} stopOpacity={fill ? 0.42 : 1} />
+            <stop offset="100%" stopColor={GRAD[key][1]} stopOpacity={fill ? 0.02 : 0.55} />
+          </linearGradient>
+        </g>
+      ))}
+    </defs>
+  );
+}
+
+
+export const nfBr = (n: number): string => n.toLocaleString('pt-BR');

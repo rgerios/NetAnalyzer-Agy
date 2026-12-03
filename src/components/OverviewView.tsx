@@ -26,17 +26,17 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import {
+  Area,
   Bar,
   BarChart,
   CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
+  ComposedChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
+import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, strokeFor, useIntroAnimation, type TipRow } from './chartKit.tsx';
 import type { ActiveSection, AuditOverview, FirewallVendor } from '../types.ts';
 import { VENDOR_THEMES } from '../utils/vendorTheme.ts';
 import { OverviewAlertCenter } from './OverviewAlertCenter.tsx';
@@ -161,6 +161,7 @@ export function OverviewView({
   openAlertConfigSignal = 0,
 }: OverviewViewProps) {
   const theme = VENDOR_THEMES[vendor];
+  const intro = useIntroAnimation();
   const [layout, setLayout] = useState<WidgetPreference[]>(() => loadSavedLayout(vendor));
   const [draggingId, setDraggingId] = useState<WidgetId | null>(null);
   const [dragOverId, setDragOverId] = useState<WidgetId | null>(null);
@@ -642,47 +643,27 @@ export function OverviewView({
                   </div>
                   <div className="h-56 w-full">
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart
-                        data={telemetry.interfaces}
-                        margin={{ top: 6, right: 8, left: -16, bottom: 0 }}
-                      >
-                        <CartesianGrid
-                          strokeDasharray="3 3"
-                          stroke={theme.chartGrid}
-                          vertical={false}
-                        />
-                        <XAxis
-                          dataKey="name"
-                          tick={{ fontSize: 11, fill: theme.chartAxis }}
-                          axisLine={{ stroke: theme.chartGrid }}
-                          tickLine={false}
-                        />
-                        <YAxis
-                          tick={{ fontSize: 11, fill: theme.chartAxis }}
-                          axisLine={false}
-                          tickLine={false}
-                        />
+                      <BarChart data={telemetry.interfaces} margin={{ top: 8, right: 8, left: -8, bottom: 0 }}>
+                        <SeriesDefs id="ifc" series={[{ key: 'requests' }, { key: 'teal' }]} />
+                        <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
+                        <XAxis dataKey="name" tick={AXIS_TICK} tickLine={false} axisLine={false} />
+                        <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} />
                         <Tooltip
-                          contentStyle={{
-                            backgroundColor: '#FFFFFF',
-                            borderColor: theme.chartGrid,
-                            borderRadius: '6px',
-                            fontSize: '12px',
-                          }}
+                          cursor={{ fill: 'color-mix(in srgb, var(--fw-border) 45%, transparent)' }}
+                          content={(p) => (
+                            <ChartTip
+                              active={p.active}
+                              payload={p.payload as unknown as TipRow[]}
+                              title={(row) => String(row.name ?? '')}
+                              rows={{
+                                rxMbps: { name: 'Download (Rx)', color: GRAD.requests[1], fmt: (v) => `${v.toFixed(2)} Mbps` },
+                                txMbps: { name: 'Upload (Tx)', color: GRAD.teal[1], fmt: (v) => `${v.toFixed(2)} Mbps` },
+                              }}
+                            />
+                          )}
                         />
-                        <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '6px' }} />
-                        <Bar
-                          dataKey="rxMbps"
-                          name="Download (Rx Mbps)"
-                          fill={theme.chartPrimary}
-                          radius={[2, 2, 0, 0]}
-                        />
-                        <Bar
-                          dataKey="txMbps"
-                          name="Upload (Tx Mbps)"
-                          fill={theme.chartAllow}
-                          radius={[2, 2, 0, 0]}
-                        />
+                        <Bar dataKey="rxMbps" name="Download (Rx Mbps)" fill="url(#requests-f-ifc)" radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={intro} />
+                        <Bar dataKey="txMbps" name="Upload (Tx Mbps)" fill="url(#teal-f-ifc)" radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={intro} />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -853,64 +834,30 @@ export function OverviewView({
             </div>
             <div className="h-72 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={hourlyData} margin={{ top: 8, right: 16, left: -12, bottom: 0 }}>
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke={theme.chartGrid}
-                    vertical={false}
-                  />
-                  <XAxis
-                    dataKey="hourLabel"
-                    tick={{ fontSize: 11, fill: theme.chartAxis }}
-                    axisLine={{ stroke: theme.chartGrid }}
-                    tickLine={false}
-                    interval={2}
-                  />
-                  <YAxis
-                    allowDecimals={false}
-                    tick={{ fontSize: 11, fill: theme.chartAxis }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
+                <ComposedChart data={hourlyData} margin={{ top: 12, right: 12, left: -8, bottom: 0 }}>
+                  <SeriesDefs id="h24" series={[{ key: 'requests', fill: true }, { key: 'teal' }, { key: 'errors' }]} />
+                  <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
+                  <XAxis dataKey="hourLabel" tick={AXIS_TICK} tickLine={false} axisLine={false} interval={2} />
+                  <YAxis allowDecimals={false} tick={AXIS_TICK} tickLine={false} axisLine={false} />
                   <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#FFFFFF',
-                      borderColor: theme.chartGrid,
-                      borderRadius: '6px',
-                      fontSize: '12px',
-                    }}
-                    labelStyle={{ fontWeight: 600, marginBottom: '4px' }}
+                    cursor={{ stroke: 'var(--fw-border-strong)', strokeDasharray: '3 4' }}
+                    content={(p) => (
+                      <ChartTip
+                        active={p.active}
+                        payload={p.payload as unknown as TipRow[]}
+                        title={(row) => String(row.hourLabel ?? '')}
+                        rows={{
+                          total: { name: 'Total processado', color: GRAD.requests[1], fmt: (v) => v.toLocaleString('pt-BR') },
+                          allow: { name: 'Permitidos', color: GRAD.teal[0], fmt: (v) => v.toLocaleString('pt-BR') },
+                          blocked: { name: 'Bloqueados', color: GRAD.errors[0], fmt: (v) => v.toLocaleString('pt-BR') },
+                        }}
+                      />
+                    )}
                   />
-                  <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
-                  <Line
-                    type="monotone"
-                    dataKey="total"
-                    name="Total Processado"
-                    stroke={theme.chartPrimary}
-                    strokeWidth={2.25}
-                    dot={{ r: 2.5, fill: theme.chartPrimary }}
-                    activeDot={{ r: 4.5 }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="allow"
-                    name="Permitidos"
-                    stroke={theme.chartAllow}
-                    strokeWidth={2}
-                    dot={false}
-                    activeDot={{ r: 4 }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="blocked"
-                    name="Bloqueados (Drop/Deny)"
-                    stroke={theme.chartBlocked}
-                    strokeWidth={1.75}
-                    strokeDasharray="4 3"
-                    dot={false}
-                    activeDot={{ r: 4 }}
-                  />
-                </LineChart>
+                  <Area className="glow-blue" type="monotone" dataKey="total" name="Total processado" stroke={strokeFor('requests-s-h24', hourlyData.map((h) => h.total), GRAD.requests[1])} strokeWidth={2.5} fill="url(#requests-f-h24)" dot={false} activeDot={{ r: 4.5, fill: '#fff', stroke: GRAD.requests[1], strokeWidth: 2 }} isAnimationActive={intro} animationDuration={900} />
+                  <Area className="glow-teal" type="monotone" dataKey="allow" name="Permitidos" stroke={GRAD.teal[0]} strokeWidth={2} fill="none" dot={false} isAnimationActive={intro} animationDuration={900} />
+                  <Area className="glow-red" type="monotone" dataKey="blocked" name="Bloqueados (Drop/Deny)" stroke={GRAD.errors[0]} strokeWidth={2} strokeDasharray="5 4" fill="none" dot={false} isAnimationActive={intro} animationDuration={900} />
+                </ComposedChart>
               </ResponsiveContainer>
             </div>
           </div>

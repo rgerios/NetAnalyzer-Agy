@@ -46,6 +46,32 @@ needs — without sending a single log to a third-party service.
 
 ---
 
+## 🎨 Dashboards worth staring at
+
+Logs are boring. Seeing them shouldn't be. Every chart was designed to be read in a second and to be a pleasure to look at, on a laptop, on a NOC wall and in a screenshot for the board.
+
+<img src="docs/screenshots/aws-overview.png" alt="AWS overview in dark mode: glass cards, gradient bars and glowing lines" width="100%">
+
+<table>
+<tr>
+<td width="50%"><b>VPC Flow Logs</b> — glowing timeline, rounded donut, gradient rankings<br><img src="docs/screenshots/aws-vpcflow.png" alt="VPC Flow Logs dashboard in dark mode"></td>
+<td width="50%"><b>Same dashboard, light theme</b><br><img src="docs/screenshots/aws-vpcflow-light.png" alt="VPC Flow Logs dashboard in light mode"></td>
+</tr>
+<tr>
+<td width="50%"><b>SonicWall</b> — link throughput and VPN tunnels<br><img src="docs/screenshots/sonicwall-links.png" alt="SonicWall link consumption and VPN tunnels"></td>
+<td width="50%"><b>FortiGate</b> — the same visual language<br><img src="docs/screenshots/fortigate-links.png" alt="FortiGate link consumption"></td>
+</tr>
+</table>
+
+- **Glass cards** with a soft glow tinted by what they show (blue for traffic, teal for flows, amber for WAF), in light and dark themes.
+- **Glowing lines** with gradient strokes, smooth curves and a pulsing marker on the latest value, with a badge that says it in numbers.
+- **Rounded donuts** and **gradient bars** with a halo, for status, decisions, countries, ports and top-N rankings.
+- **Glass tooltips** and **chip legends** that show the current value of each series before you even hover.
+- **One visual language** across SonicWall, FortiGate and AWS: each vendor keeps its own accent colors.
+- Animation only on first load, so **TV mode** refreshes numbers without flickering; it respects the system's *reduce motion* setting.
+
+---
+
 ## 🧩 Environments
 
 One interface, three environments, switched in the sidebar. Each runs in its own container with its own data.
@@ -130,9 +156,10 @@ One click on **TV mode** (*Modo TV*) turns the **ALB**, **VPC Flow Logs** or **W
 
 ### 📈 Dashboards that tell the story
 
-- **Trend cards:** period total, an area sparkline and the value of a recent interval, with its time.
-- **Dual-axis timeline:** on ALB, requests, 5xx errors and **p95 latency**; on WAF and VPC, allowed, blocked and **block/reject rate**.
-- **Donuts** for HTTP status and decisions (allowed vs blocked), with counts and percentages.
+- **Trend cards:** period total in a large gradient number, a glowing area sparkline and the value of a recent interval, with its time.
+- **Dual-axis timeline:** on ALB, requests, 5xx errors and **p95 latency**; on WAF and VPC, allowed, blocked and **block/reject rate**. Glowing lines, a pulsing marker on the latest value and chips that show the current numbers.
+- **Rounded donuts** for HTTP status and decisions (allowed vs blocked), with counts and percentages.
+- **Gradient rankings** for ports, origins, endpoints and countries; blocked items turn red.
 - The axis covers exactly the selected period, up to now.
 
 **Application Load Balancer:** where it is slow, what fails and who is affected.
@@ -147,7 +174,7 @@ One click on **TV mode** (*Modo TV*) turns the **ALB**, **VPC Flow Logs** or **W
 
 <img src="docs/screenshots/aws-vpcflow.png" alt="VPC Flow Logs dashboard" width="100%">
 
-> The overview, the three dashboards and TV mode screenshots use **fictitious demo data** (the UI is in Portuguese).
+> The overview, the three dashboards, the SonicWall/FortiGate screens and TV mode screenshots use **fictitious demo data** (the UI is in Portuguese).
 
 <table>
 <tr>
@@ -240,11 +267,16 @@ The classic **Audit report** (rules, NAT, security posture) lives in the same sc
 - **Alert center** grouped by *Traffic & anomalies · Bandwidth & links · IPS & malware · Failures & suspects · Infra & collection*,
   with *View logs*, *Analyze with AI* and *Acknowledge* actions and tunable thresholds.
 - Drag-and-drop widgets, light and dark themes, command palette (`Ctrl K`).
+- **Link and VPN charts** in the new visual style: gradient bars for Rx/Tx per interface, glowing area charts for CPU, memory and WAN bandwidth, and a 24 h log-volume timeline.
 
 <table>
 <tr>
 <td width="50%"><b>FortiGate overview</b><br><img src="docs/screenshots/overview-fortigate.png" alt="FortiGate overview"></td>
 <td width="50%"><b>Dark mode</b><br><img src="docs/screenshots/behavior-dark.png" alt="Dark mode"></td>
+</tr>
+<tr>
+<td width="50%"><b>SonicWall, light theme</b><br><img src="docs/screenshots/overview-sonicwall-light.png" alt="SonicWall overview in light theme"></td>
+<td width="50%"><b>FortiGate, light theme</b><br><img src="docs/screenshots/overview-fortigate-light.png" alt="FortiGate overview in light theme"></td>
 </tr>
 </table>
 

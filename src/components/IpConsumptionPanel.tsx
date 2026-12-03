@@ -10,10 +10,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  Area,
   Bar,
   CartesianGrid,
   ComposedChart,
-  Line,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -21,6 +21,7 @@ import {
 } from 'recharts';
 import type { FirewallVendor, IpConsumptionReport } from '../types.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
+import { AXIS_TICK, ChartTip, GRAD, SeriesDefs, useIntroAnimation, type TipRow } from './chartKit.tsx';
 
 interface IpConsumptionPanelProps {
   vendor: FirewallVendor;
@@ -53,6 +54,7 @@ export function IpConsumptionPanel({
   refreshToken,
   onFilterSyslogsByIp,
 }: IpConsumptionPanelProps) {
+  const intro = useIntroAnimation();
   const [ipInput, setIpInput] = useState('');
   const [activeIp, setActiveIp] = useState('');
   const [windowMinutes, setWindowMinutes] = useState(15);
@@ -308,39 +310,23 @@ export function IpConsumptionPanel({
                   </div>
                   <div className="h-44">
                     <ResponsiveContainer width="100%" height="100%">
-                      <ComposedChart data={report.timeline}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="var(--fw-border)" />
-                        <XAxis dataKey="bucketLabel" tick={{ fontSize: 10, fill: 'var(--fw-text-muted)' }} />
-                        <YAxis tick={{ fontSize: 10, fill: 'var(--fw-text-muted)' }} width={36} />
+                      <ComposedChart data={report.timeline} margin={{ top: 8, right: 8, left: -4, bottom: 0 }}>
+                        <SeriesDefs id="ipc" series={[{ key: 'requests', fill: true }]} />
+                        <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
+                        <XAxis dataKey="bucketLabel" tick={AXIS_TICK} tickLine={false} axisLine={false} />
+                        <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} width={36} />
                         <Tooltip
-                          contentStyle={{
-                            backgroundColor: 'var(--fw-surface)',
-                            borderColor: 'var(--fw-border-strong)',
-                            color: 'var(--fw-heading)',
-                            fontSize: '12px',
-                          }}
-                          formatter={(val, name) => [`${Number(val ?? 0).toFixed(2)} Mbps`, String(name)]}
-                          labelFormatter={(label) => `Horário: ${label}`}
+                          cursor={{ fill: 'color-mix(in srgb, var(--fw-border) 45%, transparent)' }}
+                          content={(p) => (
+                            <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} title={(r) => `Horário: ${String(r.bucketLabel ?? '')}`}
+                              rows={{ mbps: { name: 'Vazão', color: GRAD.requests[1], fmt: (v) => `${v.toFixed(2)} Mbps` } }} />
+                          )}
                         />
                         {(chartMode === 'combo' || chartMode === 'bar') && (
-                          <Bar
-                            dataKey="mbps"
-                            name="Vazão (Barras)"
-                            fill="var(--fw-accent)"
-                            fillOpacity={chartMode === 'combo' ? 0.65 : 0.9}
-                            radius={[3, 3, 0, 0]}
-                          />
+                          <Bar dataKey="mbps" name="Vazão (Barras)" fill="url(#requests-f-ipc)" radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={intro} />
                         )}
                         {(chartMode === 'combo' || chartMode === 'line') && (
-                          <Line
-                            type="monotone"
-                            dataKey="mbps"
-                            name="Tendência (Linha)"
-                            stroke="var(--fw-accent-mid)"
-                            strokeWidth={2.2}
-                            dot={{ r: 3, fill: 'var(--fw-accent-mid)' }}
-                            activeDot={{ r: 5 }}
-                          />
+                          <Area className="glow-blue" type="monotone" dataKey="mbps" name="Tendência (Linha)" stroke={GRAD.requests[1]} strokeWidth={2.5} fill="none" dot={false} activeDot={{ r: 5, fill: '#fff', stroke: GRAD.requests[1], strokeWidth: 2 }} isAnimationActive={intro} animationDuration={900} />
                         )}
                       </ComposedChart>
                     </ResponsiveContainer>

@@ -608,6 +608,114 @@
   pointer-events: none;
 }
 
+
+/* ------------------------------------------------------------------------------------------------
+   Camada visual "glass": cartões com brilho suave, linhas luminosas e chips, usados nos painéis de gráficos.
+   --glow define a cor do brilho do cartão (padrão: azul de destaque do ambiente).
+   ------------------------------------------------------------------------------------------------ */
+.glass-card {
+  --glow: var(--fw-accent-mid);
+  position: relative;
+  border: 1px solid var(--fw-border);
+  border-radius: 16px;
+  background:
+    radial-gradient(120% 100% at 0% 0%, color-mix(in srgb, var(--glow) 9%, transparent), transparent 62%),
+    var(--fw-surface);
+  box-shadow: 0 8px 24px -16px rgba(15, 23, 42, 0.28);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, transform 0.25s ease;
+}
+.glass-card:hover {
+  border-color: color-mix(in srgb, var(--glow) 38%, var(--fw-border));
+}
+[data-theme="dark"] .glass-card {
+  background:
+    radial-gradient(120% 100% at 0% 0%, color-mix(in srgb, var(--glow) 17%, transparent), transparent 60%),
+    radial-gradient(90% 80% at 100% 100%, color-mix(in srgb, var(--glow) 6%, transparent), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--fw-surface) 94%, white), var(--fw-surface));
+  border-color: color-mix(in srgb, var(--fw-border) 80%, white 6%);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 14px 34px -18px rgba(0, 0, 0, 0.75);
+}
+
+/* Os painéis já existentes (SonicWall, FortiGate e demais telas) ganham o mesmo visual sem trocar o markup */
+div.bg-white.border.rounded-lg,
+section.bg-white.border.rounded-lg,
+article.bg-white.border.rounded-lg {
+  border-radius: 16px;
+  background-image: radial-gradient(120% 100% at 0% 0%, color-mix(in srgb, var(--fw-accent-mid) 8%, transparent), transparent 62%);
+  box-shadow: 0 8px 24px -16px rgba(15, 23, 42, 0.28);
+}
+[data-theme="dark"] div.bg-white.border.rounded-lg,
+[data-theme="dark"] section.bg-white.border.rounded-lg,
+[data-theme="dark"] article.bg-white.border.rounded-lg {
+  background-image: radial-gradient(120% 100% at 0% 0%, color-mix(in srgb, var(--fw-accent-mid) 15%, transparent), transparent 60%),
+    radial-gradient(90% 80% at 100% 100%, color-mix(in srgb, var(--fw-accent-mid) 5%, transparent), transparent 70%);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 14px 34px -18px rgba(0, 0, 0, 0.75);
+}
+
+.eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--fw-text-muted);
+}
+
+.chip-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--fw-border);
+  background: color-mix(in srgb, var(--fw-surface-alt) 60%, transparent);
+  color: var(--fw-text-body);
+}
+.chip-pill .dot,
+.glow-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--c);
+  box-shadow: 0 0 8px 1px var(--c);
+}
+
+/* Linhas dos gráficos com brilho (recharts coloca a classe do <Area> no grupo da série) */
+.glow-blue .recharts-area-curve { filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.65)); }
+.glow-amber .recharts-area-curve { filter: drop-shadow(0 0 5px rgba(255, 153, 0, 0.6)); }
+.glow-teal .recharts-area-curve { filter: drop-shadow(0 0 5px rgba(45, 212, 191, 0.6)); }
+.glow-red .recharts-area-curve { filter: drop-shadow(0 0 5px rgba(248, 113, 113, 0.6)); }
+.donut-glow { filter: drop-shadow(0 0 14px color-mix(in srgb, var(--glow, #3b82f6) 35%, transparent)); }
+
+.chart-tip {
+  min-width: 140px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  color: #e2e8f0;
+  background: rgba(10, 18, 32, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 12px 30px -10px rgba(0, 0, 0, 0.6);
+}
+
+.gradient-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--c1), var(--c2));
+  box-shadow: 0 0 12px -2px var(--c2);
+}
+
+@keyframes pulse-ring {
+  0% { r: 5; opacity: 0.55; }
+  100% { r: 14; opacity: 0; }
+}
+.pulse-ring { animation: pulse-ring 2s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .pulse-ring { animation: none; opacity: 0; }
+  .glass-card { transition: none; }
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

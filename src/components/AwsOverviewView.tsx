@@ -70,7 +70,7 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
 
   if (!loading && !busy && !hasData && sources.length === 0) {
     return (
-      <div className="bg-white border border-[var(--fw-border)] rounded-lg p-10 text-center space-y-4">
+      <div className="glass-card p-10 text-center space-y-4">
         <Cloud className="w-9 h-9 mx-auto text-[var(--fw-accent)]" aria-hidden="true" />
         <h2 className="text-base font-semibold text-[var(--fw-heading)]">Ambiente AWS ainda sem logs</h2>
         <p className="text-xs text-[var(--fw-text-muted)] max-w-xl mx-auto">
@@ -139,10 +139,11 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
               key={id}
               type="button"
               onClick={() => onNavigate(id)}
-              className="text-left bg-white border border-[var(--fw-border)] rounded-lg p-4 hover:border-[var(--fw-accent)] border-t-[3px] border-t-[#FF9900]"
+              className="glass-card text-left p-5 hover:-translate-y-0.5"
+              style={{ ['--glow' as string]: id === 'alb' ? '#3b82f6' : id === 'vpcflow' ? '#14b8a6' : '#ff9900' }}
             >
-              <div className="text-xs font-semibold text-[var(--fw-heading)]">{label}</div>
-              <div className="text-2xl font-semibold tabular-nums mt-1">{nf(c?.events ?? 0)}</div>
+              <div className="eyebrow">{label}</div>
+              <div className="text-4xl font-bold tabular-nums tracking-tight mt-1 text-[var(--fw-heading)]">{nf(c?.events ?? 0)}</div>
               <div className="text-[11px] text-[var(--fw-text-muted)]">
                 {c ? `${nf(bad)} ${id === 'alb' ? 'erros 5xx' : id === 'waf' ? 'bloqueios' : 'rejeitados'}` : 'Sem eventos no período'}
               </div>
@@ -170,14 +171,14 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
       </div>
 
       <div className="grid lg:grid-cols-3 gap-4">
-        <section className="lg:col-span-2 bg-white border border-[var(--fw-border)] rounded-lg p-4" aria-label="Tráfego ao longo do tempo">
-          <h3 className="text-sm font-semibold text-[var(--fw-heading)] mb-2">Eventos ao longo do tempo</h3>
+        <section className="glass-card lg:col-span-2 p-5" aria-label="Tráfego ao longo do tempo">
+          <h3 className="eyebrow mb-3">Eventos ao longo do tempo</h3>
           <TimelineChart data={tl} height={230} />
         </section>
 
-        <section className="bg-white border border-[var(--fw-border)] rounded-lg p-4" aria-label="Fontes S3">
+        <section className="glass-card p-5" aria-label="Fontes S3">
           <div className="flex items-center justify-between mb-2">
-            <h3 className="text-sm font-semibold text-[var(--fw-heading)]">Fontes de log</h3>
+            <h3 className="eyebrow">Fontes de log</h3>
             <button type="button" onClick={() => onNavigate('connect')} className="text-xs font-medium text-[var(--fw-accent-mid)] hover:underline">
               Gerenciar
             </button>
@@ -205,8 +206,8 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
       </div>
 
       <div className="grid lg:grid-cols-3 gap-4">
-        <section className="bg-white border border-[var(--fw-border)] rounded-lg p-4" aria-label="Países de origem">
-          <h3 className="text-sm font-semibold text-[var(--fw-heading)] mb-3">Países de origem</h3>
+        <section className="glass-card p-5" aria-label="Países de origem">
+          <h3 className="eyebrow mb-4">Países de origem</h3>
           <ul className="space-y-2">
             {(report?.countries ?? []).slice(0, 7).map((c) => (
               <li key={c.code} className="text-xs">
@@ -219,8 +220,8 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
                     {c.blocked > 0 && <span className="text-red-600"> · {c.blocked.toLocaleString('pt-BR')} bloq.</span>}
                   </span>
                 </div>
-                <div className="h-1.5 mt-1 rounded bg-[var(--fw-border)] overflow-hidden">
-                  <div className="h-full bg-[var(--fw-accent)]" style={{ width: `${(c.connections / maxCountry) * 100}%` }} />
+                <div className="h-2 mt-1.5 rounded-full bg-[color-mix(in_srgb,var(--fw-border)_70%,transparent)] overflow-hidden">
+                  <div className="gradient-bar" style={{ width: `${Math.max(2, (c.connections / maxCountry) * 100)}%`, ['--c1' as string]: '#3b82f6', ['--c2' as string]: '#22d3ee' }} />
                 </div>
               </li>
             ))}
@@ -228,8 +229,8 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
           </ul>
         </section>
 
-        <section className="bg-white border border-[var(--fw-border)] rounded-lg p-4" aria-label="Serviços mais acessados">
-          <h3 className="text-sm font-semibold text-[var(--fw-heading)] mb-3">Serviços mais acessados</h3>
+        <section className="glass-card p-5" aria-label="Serviços mais acessados">
+          <h3 className="eyebrow mb-4">Serviços mais acessados</h3>
           <ul className="space-y-2">
             {(report?.services ?? []).slice(0, 7).map((s) => (
               <li key={s.name} className="text-xs">
@@ -237,8 +238,8 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
                   <span className="font-mono">{s.name}</span>
                   <span className="text-[var(--fw-text-muted)] tabular-nums">{s.connections.toLocaleString('pt-BR')}</span>
                 </div>
-                <div className="h-1.5 mt-1 rounded bg-[var(--fw-border)] overflow-hidden">
-                  <div className="h-full bg-[var(--fw-accent)]" style={{ width: `${(s.connections / maxService) * 100}%` }} />
+                <div className="h-2 mt-1.5 rounded-full bg-[color-mix(in_srgb,var(--fw-border)_70%,transparent)] overflow-hidden">
+                  <div className="gradient-bar" style={{ width: `${Math.max(2, (s.connections / maxService) * 100)}%`, ['--c1' as string]: '#ff9900', ['--c2' as string]: '#ffd166' }} />
                 </div>
               </li>
             ))}
@@ -249,8 +250,8 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
           </button>
         </section>
 
-        <section className="bg-white border border-[var(--fw-border)] rounded-lg p-4" aria-label="Alertas">
-          <h3 className="text-sm font-semibold text-[var(--fw-heading)] mb-3 flex items-center gap-2">
+        <section className="glass-card p-5" aria-label="Alertas">
+          <h3 className="eyebrow mb-4 flex items-center gap-2">
             <ShieldAlert className="w-4 h-4" aria-hidden="true" /> Alertas ativos
           </h3>
           {alerts.length === 0 ? (

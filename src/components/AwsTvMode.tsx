@@ -27,9 +27,9 @@ const THEME = {
 
 function Card({ title, badge, children, className = '' }: { title: string; badge?: string; children: React.ReactNode; className?: string }) {
   return (
-    <section className={`flex flex-col min-h-0 rounded-xl border border-[var(--fw-border)] p-4 ${className}`} style={{ background: '#0d1928' }} aria-label={title}>
+    <section className={`glass-card !overflow-hidden flex flex-col min-h-0 p-5 ${className}`} style={{ ['--fw-surface' as string]: '#0d1928', ['--glow' as string]: '#38bdf8' }} data-theme="dark" aria-label={title}>
       <div className="flex items-center justify-between gap-2 mb-3">
-        <h3 className="text-xs font-bold uppercase tracking-wide text-sky-200">{title}</h3>
+        <h3 className="eyebrow !text-sky-200/90">{title}</h3>
         {badge && <span className="px-2 py-0.5 rounded-md border border-sky-500/40 bg-sky-500/10 text-[11px] font-mono text-sky-200">{badge}</span>}
       </div>
       <div className="flex-1 min-h-0 overflow-hidden">{children}</div>
@@ -160,9 +160,9 @@ export function AlbTvMode({ ins, ...props }: TvProps & { ins: HttpInsights | nul
           kpis={
             <>
               <AlbKpis ins={ins} big />
-            <div className="rounded-lg border border-[var(--fw-border)] p-3" style={{ borderTop: '2px solid #14b8a6' }}>
-              <div className="text-[11px] uppercase tracking-wide font-semibold text-[var(--fw-text-muted)]">Tráfego HTTP</div>
-              <div className="text-4xl font-semibold tabular-nums text-[var(--fw-heading)]">{formatBytes(ins.bytes.in + ins.bytes.out)}</div>
+            <div className="glass-card p-4" data-theme="dark" style={{ ['--fw-surface' as string]: '#0d1928', ['--glow' as string]: '#14b8a6' }}>
+              <div className="eyebrow">Tráfego HTTP</div>
+              <div className="text-5xl font-bold tabular-nums tracking-tight text-[var(--fw-heading)] mt-1">{formatBytes(ins.bytes.in + ins.bytes.out)}</div>
               <div className="text-[11px] text-[var(--fw-text-muted)] mt-1">↑ {formatBytes(ins.bytes.in)} · ↓ {formatBytes(ins.bytes.out)}</div>
               <div className="text-[11px] text-[var(--fw-text-muted)] mt-1">WAF: {nf(ins.waf.blocked)} bloqueada(s)</div>
             </div>

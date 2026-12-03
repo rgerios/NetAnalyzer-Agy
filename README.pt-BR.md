@@ -46,6 +46,32 @@ precisa — sem enviar nenhum log para serviços de terceiros.
 
 ---
 
+## 🎨 Painéis que dá gosto de olhar
+
+Log é coisa chata. Vê-lo não precisa ser. Cada gráfico foi desenhado para ser lido em um segundo e para ser bonito: no notebook, na parede do NOC e na captura de tela que vai para a diretoria.
+
+<img src="docs/screenshots/aws-overview.png" alt="Visão geral da AWS no modo escuro: cartões de vidro, barras em degradê e linhas luminosas" width="100%">
+
+<table>
+<tr>
+<td width="50%"><b>VPC Flow Logs</b> — linha do tempo luminosa, rosca arredondada, rankings em degradê<br><img src="docs/screenshots/aws-vpcflow.png" alt="Painel do VPC Flow Logs no modo escuro"></td>
+<td width="50%"><b>O mesmo painel, tema claro</b><br><img src="docs/screenshots/aws-vpcflow-light.png" alt="Painel do VPC Flow Logs no tema claro"></td>
+</tr>
+<tr>
+<td width="50%"><b>SonicWall</b> — vazão dos links e túneis VPN<br><img src="docs/screenshots/sonicwall-links.png" alt="Consumo de links e túneis VPN do SonicWall"></td>
+<td width="50%"><b>FortiGate</b> — a mesma linguagem visual<br><img src="docs/screenshots/fortigate-links.png" alt="Consumo de links do FortiGate"></td>
+</tr>
+</table>
+
+- **Cartões de vidro** com um brilho suave na cor do que mostram (azul para tráfego, verde-água para fluxos, âmbar para WAF), nos temas claro e escuro.
+- **Linhas luminosas** com traço em degradê, curvas suaves e um marcador pulsante no valor mais recente, com um selo que o diz em números.
+- **Roscas arredondadas** e **barras em degradê** com halo, para status, decisões, países, portas e rankings.
+- **Dicas flutuantes de vidro** e **legendas em chips** que já mostram o valor atual de cada série, antes mesmo de passar o mouse.
+- **Uma só linguagem visual** no SonicWall, no FortiGate e na AWS: cada fabricante mantém suas cores de destaque.
+- Animação só na primeira carga, para o **Modo TV** atualizar os números sem piscar; respeita a opção *reduzir movimento* do sistema.
+
+---
+
 ## 🧩 Ambientes
 
 Uma interface, três ambientes, alternados na barra lateral. Cada um roda no seu container, com dados próprios.
@@ -130,9 +156,10 @@ Um clique em **Modo TV** transforma o painel do **ALB**, do **VPC Flow Logs** ou
 
 ### 📈 Painéis que contam a história
 
-- **Cartões com tendência:** total do período, minigráfico em área e o valor do intervalo recente, com o horário.
-- **Linha do tempo com dois eixos:** no ALB, requisições, erros 5xx e **latência p95**; no WAF e no VPC, permitidos, bloqueados e **taxa de bloqueio/rejeição**.
-- **Roscas** de status HTTP e de decisões (permitido × bloqueado), com quantidades e percentuais.
+- **Cartões com tendência:** total do período em número grande com degradê, minigráfico em área luminoso e o valor do intervalo recente, com o horário.
+- **Linha do tempo com dois eixos:** no ALB, requisições, erros 5xx e **latência p95**; no WAF e no VPC, permitidos, bloqueados e **taxa de bloqueio/rejeição**. Linhas luminosas, marcador pulsante no valor mais recente e chips com os números atuais.
+- **Roscas arredondadas** de status HTTP e de decisões (permitido × bloqueado), com quantidades e percentuais.
+- **Rankings em degradê** para portas, origens, endpoints e países; o que foi bloqueado fica vermelho.
 - O eixo cobre exatamente o período escolhido, até agora.
 
 **Application Load Balancer:** onde está a lentidão, o que falha e quem é afetado.
@@ -147,7 +174,7 @@ Um clique em **Modo TV** transforma o painel do **ALB**, do **VPC Flow Logs** ou
 
 <img src="docs/screenshots/aws-vpcflow.png" alt="Painel do VPC Flow Logs" width="100%">
 
-> As telas da visão geral, dos três painéis e do Modo TV usam **dados fictícios de demonstração**.
+> As telas da visão geral, dos três painéis, do SonicWall/FortiGate e do Modo TV usam **dados fictícios de demonstração**.
 
 <table>
 <tr>
@@ -239,11 +266,16 @@ O **relatório de Auditoria** clássico (regras, NAT, postura de segurança) fic
 - **Central de alertas** agrupada em *Tráfego e anomalias · Banda e links · IPS e malware · Falhas e suspeitos · Infra e coleta*,
   com ações *Ver logs*, *Analisar IA* e *Reconhecer*, e limites ajustáveis.
 - Widgets arrastáveis, temas claro e escuro, paleta de comandos (`Ctrl K`).
+- **Gráficos de links e VPN** no novo estilo visual: barras em degradê para Rx/Tx por interface, áreas luminosas para CPU, memória e banda WAN, e a linha do tempo de volume de logs das últimas 24 h.
 
 <table>
 <tr>
 <td width="50%"><b>Visão geral do FortiGate</b><br><img src="docs/screenshots/overview-fortigate.png" alt="Visão geral do FortiGate"></td>
 <td width="50%"><b>Modo escuro</b><br><img src="docs/screenshots/behavior-dark.png" alt="Modo escuro"></td>
+</tr>
+<tr>
+<td width="50%"><b>SonicWall, tema claro</b><br><img src="docs/screenshots/overview-sonicwall-light.png" alt="Visão geral do SonicWall no tema claro"></td>
+<td width="50%"><b>FortiGate, tema claro</b><br><img src="docs/screenshots/overview-fortigate-light.png" alt="Visão geral do FortiGate no tema claro"></td>
 </tr>
 </table>
 

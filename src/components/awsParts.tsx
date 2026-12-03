@@ -3,13 +3,14 @@ import type { HttpEndpointRow, HttpInsights } from '../../shared/httpInsights.ts
 import { formatBytes } from '../../shared/destinations.ts';
 import { wellKnownService } from '../../shared/ports.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
-import { AlbKpis, StatusDonut, TrafficChart } from './awsCharts.tsx';
+import { useId } from 'react';
+import { AXIS_TICK, AlbKpis, ChartTip, GRAD, SeriesDefs, StatusDonut, TrafficChart, useIntroAnimation, type TipRow } from './awsCharts.tsx';
 
 export function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: 'warn' | 'bad' }) {
   return (
-    <div className="bg-white border border-[var(--fw-border)] rounded-lg p-4">
-      <div className="text-[11px] text-[var(--fw-text-muted)]">{label}</div>
-      <div className="text-2xl font-semibold tabular-nums" style={{ color: tone === 'bad' ? '#dc2626' : tone === 'warn' ? '#b45309' : 'var(--fw-heading)' }}>
+    <div className="glass-card p-4" style={{ ['--glow' as string]: tone === 'bad' ? '#ef4444' : tone === 'warn' ? '#f59e0b' : '#3b82f6' }}>
+      <div className="eyebrow">{label}</div>
+      <div className="text-3xl font-bold tabular-nums tracking-tight mt-1" style={{ color: tone === 'bad' ? '#f87171' : tone === 'warn' ? '#fbbf24' : 'var(--fw-heading)' }}>
         {value}
       </div>
       {sub && <div className="text-[11px] text-[var(--fw-text-muted)] mt-0.5">{sub}</div>}
@@ -87,8 +88,8 @@ export function BarList({ rows }: { rows: Array<{ label: string; value: number; 
               {r.sub ? ` · ${r.sub}` : ''}
             </span>
           </div>
-          <div className="h-1.5 mt-1 rounded bg-[var(--fw-border)] overflow-hidden">
-            <div className="h-full" style={{ width: `${(r.value / max) * 100}%`, background: r.bad ? '#ef4444' : 'var(--fw-accent)' }} />
+          <div className="h-2 mt-1.5 rounded-full bg-[color-mix(in_srgb,var(--fw-border)_70%,transparent)] overflow-hidden">
+            <div className="gradient-bar" style={{ width: `${Math.max(2, (r.value / max) * 100)}%`, ['--c1' as string]: r.bad ? '#ef4444' : '#3b82f6', ['--c2' as string]: r.bad ? '#fb7185' : '#22d3ee' }} />
           </div>
         </li>
       ))}
@@ -98,8 +99,8 @@ export function BarList({ rows }: { rows: Array<{ label: string; value: number; 
 
 export function HttpPanel({ title, children, wide }: { title: string; children: React.ReactNode; wide?: boolean }) {
   return (
-    <section className={`bg-white border border-[var(--fw-border)] rounded-lg p-4 ${wide ? 'lg:col-span-2' : ''}`} aria-label={title}>
-      <h3 className="text-sm font-semibold text-[var(--fw-heading)] mb-3">{title}</h3>
+    <section className={`glass-card p-5 ${wide ? 'lg:col-span-2' : ''}`} aria-label={title}>
+      <h3 className="eyebrow mb-4">{title}</h3>
       {children}
     </section>
   );
@@ -257,7 +258,7 @@ export function HttpInsightsSection({ ins }: { ins: HttpInsights }) {
         <TrafficChart data={ins.timeline} height={280} />
       </HttpPanel>
 
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid lg:grid-cols-2 gap-4 items-start">
         <HttpPanel title="Onde o tempo é gasto">
           <TimeBreakdown ins={ins} />
         </HttpPanel>
@@ -426,24 +427,32 @@ export function TimelineChart({
   badLabel?: string;
   height?: number;
 }) {
+  const id = useId().replace(/:/g, '');
+  const intro = useIntroAnimation();
   const spanMs = data.length > 1 ? Date.parse(data[data.length - 1].t) - Date.parse(data[0].t) : 0;
   const timeOnly = spanMs < 36 * 3_600_000;
-  const rows = data.map((p) => ({
+  const rows = data.map((p, i) => ({
+    i,
     t: new Date(p.t).toLocaleString('pt-BR', timeOnly ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', hour: '2-digit', minute: '2-digit' }),
     ok: p.allowed,
     bad: p.blocked,
   }));
   if (rows.length === 0) return <p className="text-xs text-[var(--fw-text-muted)]">Sem dados no período.</p>;
+  const tip = {
+    ok: { name: okLabel, color: GRAD.requests[1], fmt: nf },
+    bad: { name: badLabel, color: GRAD.errors[0], fmt: nf },
+  };
   return (
     <div style={{ height }}>
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={rows} margin={{ left: 0, right: 8, top: 4, bottom: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="var(--fw-border)" vertical={false} />
-          <XAxis dataKey="t" tick={{ fontSize: 10 }} />
-          <YAxis tick={{ fontSize: 10 }} width={44} />
-          <Tooltip formatter={(v, n) => [Number(v).toLocaleString('pt-BR'), n === 'ok' ? okLabel : badLabel]} />
-          <Bar dataKey="ok" stackId="a" fill="#0972D3" />
-          <Bar dataKey="bad" stackId="a" fill="#D13212" />
+        <BarChart data={rows} margin={{ left: 0, right: 8, top: 8, bottom: 0 }}>
+          <SeriesDefs id={id} series={[{ key: 'requests' }, { key: 'errors' }]} />
+          <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
+          <XAxis dataKey="i" tickFormatter={(i) => rows[Number(i)]?.t ?? ''} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={28} />
+          <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} width={44} allowDecimals={false} />
+          <Tooltip cursor={{ fill: 'color-mix(in srgb, var(--fw-border) 45%, transparent)' }} content={(p) => <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} rows={tip} />} />
+          <Bar dataKey="ok" stackId="a" fill={`url(#requests-f-${id})`} radius={[0, 0, 0, 0]} maxBarSize={22} isAnimationActive={intro} />
+          <Bar dataKey="bad" stackId="a" fill={`url(#errors-f-${id})`} radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={intro} />
         </BarChart>
       </ResponsiveContainer>
     </div>
@@ -485,10 +494,10 @@ export function FacetPanel({ facet }: { facet: FacetResult }) {
                   {byBytes ? ` · ${nf(it.count)}` : it.blocked > 0 && it.blocked < it.count ? ` · ${nf(it.blocked)} bloq.` : ''}
                 </span>
               </div>
-              <div className="h-1.5 mt-1 rounded bg-[var(--fw-border)] overflow-hidden">
+              <div className="h-2 mt-1.5 rounded-full bg-[color-mix(in_srgb,var(--fw-border)_70%,transparent)] overflow-hidden">
                 <div
-                  className="h-full"
-                  style={{ width: `${Math.max(2, (value(it) / max) * 100)}%`, background: it.blocked > 0 && it.blocked === it.count ? '#D13212' : 'var(--fw-accent)' }}
+                  className="gradient-bar"
+                  style={{ width: `${Math.max(2, (value(it) / max) * 100)}%`, ['--c1' as string]: it.blocked > 0 && it.blocked === it.count ? '#ef4444' : '#3b82f6', ['--c2' as string]: it.blocked > 0 && it.blocked === it.count ? '#fb7185' : '#22d3ee' }}
                 />
               </div>
             </li>

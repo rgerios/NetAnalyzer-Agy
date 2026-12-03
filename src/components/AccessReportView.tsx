@@ -6,6 +6,7 @@ import { formatBytes } from '../../shared/destinations.ts';
 import { downloadCsv } from '../utils/csv.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
+import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, useIntroAnimation, type TipRow } from './chartKit.tsx';
 
 function periodLabel(minutes: number): string {
   if (minutes >= 1440 && minutes % 1440 === 0) return `${minutes / 1440} dia(s)`;
@@ -37,8 +38,8 @@ const seg = (active: boolean) =>
 
 function Bar({ value, color = '#38bdf8' }: { value: number; color?: string }) {
   return (
-    <div className="h-1.5 rounded-full bg-[var(--fw-surface-alt)] overflow-hidden">
-      <div className="h-full rounded-full" style={{ width: `${Math.max(2, Math.min(100, value))}%`, background: color }} />
+    <div className="h-2 rounded-full bg-[color-mix(in_srgb,var(--fw-border)_70%,transparent)] overflow-hidden">
+      <div className="gradient-bar" style={{ width: `${Math.max(2, Math.min(100, value))}%`, ['--c1' as string]: color, ['--c2' as string]: `color-mix(in srgb, ${color} 55%, #ffffff)` }} />
     </div>
   );
 }
@@ -248,6 +249,7 @@ function SchedulePanel({ vendor }: { vendor: FirewallVendor }) {
 }
 
 export function AccessReportView({ vendor, refreshToken }: AccessReportViewProps) {
+  const intro = useIntroAnimation();
   const [minutes, setMinutes] = useState(1440);
   const [report, setReport] = useState<AccessReportData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -412,13 +414,17 @@ export function AccessReportView({ vendor, refreshToken }: AccessReportViewProps
             ) : (
               <div className="h-56">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={chart}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="var(--fw-border)" />
-                    <XAxis dataKey="hora" tick={{ fontSize: 10 }} minTickGap={24} />
-                    <YAxis tick={{ fontSize: 10 }} width={48} />
-                    <Tooltip />
-                    <Area type="monotone" dataKey="Download" stroke="#0ea5e9" fill="#0ea5e9" fillOpacity={0.25} />
-                    <Area type="monotone" dataKey="Upload" stroke="#8b5cf6" fill="#8b5cf6" fillOpacity={0.25} />
+                  <AreaChart data={chart} margin={{ top: 8, right: 8, left: -4, bottom: 0 }}>
+                    <SeriesDefs id="bw" series={[{ key: 'requests', fill: true }, { key: 'violet', fill: true }]} />
+                    <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
+                    <XAxis dataKey="hora" tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={24} />
+                    <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} width={48} />
+                    <Tooltip cursor={{ stroke: 'var(--fw-border-strong)', strokeDasharray: '3 4' }} content={(p) => (
+                      <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} title={(r) => String(r.hora ?? '')}
+                        rows={{ Download: { name: 'Download', color: GRAD.requests[1], fmt: (v) => `${v.toFixed(2)} Mbps` }, Upload: { name: 'Upload', color: GRAD.violet[0], fmt: (v) => `${v.toFixed(2)} Mbps` } }} />
+                    )} />
+                    <Area className="glow-blue" type="monotone" dataKey="Download" stroke={GRAD.requests[1]} strokeWidth={2.25} fill="url(#requests-f-bw)" dot={false} isAnimationActive={intro} animationDuration={900} />
+                    <Area type="monotone" dataKey="Upload" stroke={GRAD.violet[0]} strokeWidth={2.25} fill="url(#violet-f-bw)" dot={false} style={{ filter: 'drop-shadow(0 0 5px rgba(167,139,250,0.6))' }} isAnimationActive={intro} animationDuration={900} />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
