@@ -240,3 +240,63 @@ export async function assertSafeOutboundUrl(
 
   return parsed;
 }
+
+/**
+ * Corpos grandes (até 50 MB) só devem ser lidos depois de confirmar a sessão: sem isso, um cliente
+ * anônimo forçaria o servidor a carregar 50 MB por requisição antes de receber o 401.
+ * `isReady` falso (backend ainda carregando) deixa passar: a API responde 503 e usa o parser pequeno.
+ */
+export function createLargeBodyAuthGuard(options: {
+  paths: ReadonlySet<string>;
+  isReady: () => boolean;
+  isAuthenticated: (req: Request) => Promise<boolean> | boolean;
+}) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    if (!options.paths.has(req.path) || !options.isReady()) {
+      next();
+      return;
+    }
+    let ok = false;
+    try {
+      ok = await options.isAuthenticated(req);
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      res.status(401).json({ error: 'Sessão não autenticada. Faça login para continuar.' });
+      return;
+    }
+    next();
+  };
+}
+
+/**
+ * Valida o destino (host/porta/protocolo) informado para conectar a um firewall, contra SSRF.
+ * IPs privados (RFC1918) continuam permitidos, pois é onde os firewalls ficam; bloqueia metadata de
+ * nuvem, loopback, serviços internos da stack e formatos que confundiriam o parser de URL.
+ * Retorna o host limpo (sem esquema nem barra final).
+ */
+export async function assertSafeApplianceTarget(target: {
+  host: string;
+  port: number;
+  protocol: 'http' | 'https';
+}): Promise<string> {
+  const bareHost = String(target.host ?? '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
+  if (!bareHost || !/^[A-Za-z0-9.\-:[\]]+$/.test(bareHost)) {
+    throw new UnsafeOutboundUrlError(
+      'Endereço do firewall inválido: use apenas hostname ou IP, sem caminho ou credenciais.'
+    );
+  }
+  if (!Number.isInteger(target.port) || target.port < 1 || target.port > 65535) {
+    throw new UnsafeOutboundUrlError('Porta do firewall inválida.');
+  }
+  const urlHost = bareHost.includes(':') && !bareHost.startsWith('[') ? `[${bareHost}]` : bareHost;
+  await assertSafeOutboundUrl(`${target.protocol}://${urlHost}:${target.port}`, {
+    allowLoopback: false,
+    label: 'endereço do firewall',
+  });
+  return bareHost;
+}

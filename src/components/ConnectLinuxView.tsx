@@ -131,7 +131,7 @@ export function ConnectLinuxView({
   const [siteVdom, setSiteVdom] = useState('root');
   const [sitePassword, setSitePassword] = useState('');
   const [siteSavePass, setSiteSavePass] = useState(true);
-  const [siteIgnoreTls, setSiteIgnoreTls] = useState(true);
+  const [siteIgnoreTls, setSiteIgnoreTls] = useState(false);
   const [siteAutoSync, setSiteAutoSync] = useState('5');
   const [siteBusy, setSiteBusy] = useState(false);
   const [syncingSiteId, setSyncingSiteId] = useState<string | null>(null);
@@ -145,7 +145,7 @@ export function ConnectLinuxView({
   const [vdom, setVdom] = useState('root');
   const [password, setPassword] = useState('');
   const [savePassword, setSavePassword] = useState(true);
-  const [ignoreTlsErrors, setIgnoreTlsErrors] = useState(true);
+  const [ignoreTlsErrors, setIgnoreTlsErrors] = useState(false);
   const [apiLoading, setApiLoading] = useState(false);
   const [apiFeedback, setApiFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -187,7 +187,7 @@ export function ConnectLinuxView({
       setProtocol(activeSite.connection.protocol === 'http' ? 'http' : 'https');
       setUsername(activeSite.connection.username || (isForti ? 'api-readonly' : 'admin'));
       setVdom(activeSite.connection.vdom || 'root');
-      setIgnoreTlsErrors(activeSite.connection.ignoreTlsErrors !== false);
+      setIgnoreTlsErrors(activeSite.connection.ignoreTlsErrors === true);
       setPassword('');
     }
   }, [

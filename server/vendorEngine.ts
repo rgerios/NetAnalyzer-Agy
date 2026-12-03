@@ -3,7 +3,7 @@ import { createIntel } from './intel.ts';
 import { httpFilterMatches, parseHttpFilter } from './httpFilter.ts';
 import { EMPTY_BRANDING } from '../shared/branding.ts';
 import { sanitizeStoredBranding } from './reportBranding.ts';
-import { assertSafeOutboundUrl, UnsafeOutboundUrlError } from './securityGuards.ts';
+import { assertSafeApplianceTarget, assertSafeOutboundUrl, UnsafeOutboundUrlError } from './securityGuards.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -175,7 +175,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         username: vendor === 'fortigate' ? 'api-readonly' : 'admin',
         authMode: vendor === 'fortigate' ? 'token' : 'basic',
         vdom: vendor === 'fortigate' ? 'root' : undefined,
-        ignoreTlsErrors: true,
+        ignoreTlsErrors: false,
         aws: isAws ? defaultAwsConfig() : undefined,
       },
       appliance: {
@@ -644,7 +644,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
             passwordEncrypted: raw.connection.passwordEncrypted,
             authMode: raw.connection.authMode || (vendor === 'fortigate' ? 'token' : 'basic'),
             vdom: raw.connection.vdom || (vendor === 'fortigate' ? 'root' : undefined),
-            ignoreTlsErrors: raw.connection.ignoreTlsErrors !== false,
+            ignoreTlsErrors: raw.connection.ignoreTlsErrors === true,
             aws: isAws ? normalizeAwsConfig(raw.connection.aws) : undefined,
           }
         : base.connection,
@@ -1341,7 +1341,14 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         (overrides?.protocol ?? site.connection.protocol) === 'http' ? 'http' : 'https';
       const username = (overrides?.username ?? site.connection.username).trim();
       const vdom = (overrides?.vdom ?? site.connection.vdom ?? 'root').trim() || 'root';
-      const ignoreTlsErrors = overrides?.ignoreTlsErrors ?? site.connection.ignoreTlsErrors ?? true;
+      const ignoreTlsErrors = overrides?.ignoreTlsErrors ?? site.connection.ignoreTlsErrors ?? false;
+      // SSRF: o host vem do usuário (ver assertSafeApplianceTarget).
+      try {
+        await assertSafeApplianceTarget({ host, port, protocol });
+      } catch (err) {
+        if (err instanceof UnsafeOutboundUrlError) throw new Error(err.message);
+        throw err;
+      }
       const rawSecret = overrides?.password ? String(overrides.password) : '';
       const effectiveSecret =
         rawSecret || authManager.decryptSecret(site.connection.passwordEncrypted);
@@ -1621,7 +1628,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
           vendor === 'fortigate'
             ? String(conn.vdom || 'root').trim() || 'root'
             : undefined,
-        ignoreTlsErrors: conn.ignoreTlsErrors !== false,
+        ignoreTlsErrors: conn.ignoreTlsErrors === true,
         aws: site.connection.aws,
       };
       if (rawHost) {
@@ -1695,7 +1702,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
               ? conn.vdom.trim() || 'root'
               : site.connection.vdom || 'root'
             : undefined,
-        ignoreTlsErrors: conn.ignoreTlsErrors !== false,
+        ignoreTlsErrors: conn.ignoreTlsErrors === true,
         aws: site.connection.aws,
       };
     }
@@ -2350,7 +2357,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     const username = String(req.body?.username ?? site.connection.username ?? '').trim();
     const password = String(req.body?.password || '');
     const vdom = typeof req.body?.vdom === 'string' ? req.body.vdom : site.connection.vdom;
-    const ignoreTlsErrors = req.body?.ignoreTlsErrors !== false;
+    const ignoreTlsErrors = req.body?.ignoreTlsErrors === true;
     const savePassword = Boolean(req.body?.savePassword);
 
     try {

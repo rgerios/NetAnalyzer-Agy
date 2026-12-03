@@ -4,7 +4,7 @@ import dotenv from 'dotenv';
 import { AuthManager } from './server/authManager.ts';
 import { PostgresStore } from './server/database.ts';
 import { httpCompressionMiddleware } from './server/httpCompression.ts';
-import { csrfProtectionMiddleware } from './server/securityGuards.ts';
+import { createLargeBodyAuthGuard, csrfProtectionMiddleware } from './server/securityGuards.ts';
 import { createVendorEngine, type VendorEngineInstance } from './server/vendorEngine.ts';
 
 dotenv.config();
@@ -50,12 +50,22 @@ async function startApp(): Promise<void> {
     '/api/config/import',
   ]);
   const defaultJson = express.json({ limit: '2mb' });
+  app.use(
+    createLargeBodyAuthGuard({
+      paths: largePayloadPaths,
+      isReady: () => apiRouter !== null,
+      isAuthenticated: async (req) => {
+        await authManager.refreshUsersIfStale();
+        return Boolean(authManager.getAuthenticatedUser(req));
+      },
+    })
+  );
   app.use((req, res, next) => {
-    const parser = largePayloadPaths.has(req.path) ? largeJson : defaultJson;
+    const parser = largePayloadPaths.has(req.path) && apiRouter !== null ? largeJson : defaultJson;
     parser(req, res, next);
   });
   app.use((req, res, next) => {
-    if (!textIngestPaths.has(req.path)) {
+    if (!textIngestPaths.has(req.path) || apiRouter === null) {
       next();
       return;
     }
