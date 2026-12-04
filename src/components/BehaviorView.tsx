@@ -445,7 +445,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
               {!tv && mapEl}
               {tv && <div className="h-80 grid place-items-center text-xs text-[var(--fw-text-muted)]">O mapa está em Modo TV.</div>}
               {!tv && selected && report && (
-                <CountryDrawer code={selected} report={report} trend={trend.get(selected)} onClose={() => setSelected(null)} onInvestigate={onInvestigate} />
+                <CountryDrawer vendor={vendor} code={selected} report={report} trend={trend.get(selected)} onClose={() => setSelected(null)} onInvestigate={onInvestigate} />
               )}
             </div>
           )}

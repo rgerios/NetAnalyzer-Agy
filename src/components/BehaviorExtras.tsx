@@ -1,6 +1,7 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Maximize2, Pause, Play, Radar, ShieldAlert, X } from 'lucide-react';
-import type { BehaviorCountry, BehaviorIp, BehaviorReport } from '../types.ts';
+import type { BehaviorCountry, BehaviorIp, BehaviorReport, FirewallVendor, SyslogEvent } from '../types.ts';
+import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { formatBytes } from '../../shared/destinations.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
 
@@ -111,23 +112,135 @@ export function trendByCountry(snaps: BehaviorSnapshot[], limit = 40): Map<strin
   return out;
 }
 
+
+// ---------------------------------------------------------------------------
+// Conexões de um IP (busca nos logs) e lista expansível
+// ---------------------------------------------------------------------------
+
+type ConnView = 'overview' | 'conns' | 'blocked' | 'ips' | 'volume';
+
+async function fetchIpEvents(vendor: FirewallVendor, ip: string, minutes: number, blockedOnly: boolean, limit: number, signal?: AbortSignal): Promise<SyslogEvent[]> {
+  const params = new URLSearchParams({ dstIp: ip, minutes: String(Math.max(1, minutes)), limit: String(Math.max(10, limit)) });
+  if (blockedOnly) params.set('action', 'blocked');
+  const res = await fetch(vendorApiUrl(vendor, `/syslogs?${params.toString()}`), { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as { events?: SyslogEvent[] };
+  return (data.events ?? []).slice(0, limit);
+}
+
+const ACTION_STYLE: Record<string, string> = {
+  allow: 'bg-sky-500/15 text-sky-400',
+  drop: 'bg-amber-500/15 text-amber-500',
+  deny: 'bg-amber-500/15 text-amber-500',
+  reset: 'bg-amber-500/15 text-amber-500',
+};
+
+function ConnRow({ ev }: { ev: SyslogEvent }) {
+  const blocked = ev.action === 'drop' || ev.action === 'deny' || ev.action === 'reset';
+  return (
+    <li className="rounded-md bg-[var(--fw-surface-alt)] px-2 py-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="tabular-nums text-[var(--fw-text-muted)]">{new Date(ev.timestamp).toLocaleTimeString('pt-BR')}</span>
+        <span className={`rounded px-1.5 text-[10px] font-semibold ${ACTION_STYLE[ev.action] ?? 'bg-slate-500/15 text-slate-400'}`}>{blocked ? 'bloqueada' : ev.action}</span>
+      </div>
+      <p className="mt-0.5 font-mono text-[11px] text-[var(--fw-heading)] break-all">
+        {ev.srcIp}
+        {ev.srcPort ? `:${ev.srcPort}` : ''} → {ev.dstIp}
+        {ev.dstPort ? `:${ev.dstPort}` : ''}
+        <span className="text-[var(--fw-text-muted)]"> {ev.protocol}</span>
+      </p>
+      <p className="text-[10px] text-[var(--fw-text-subtle)] tabular-nums">
+        ↑ {formatBytes(ev.bytesSent || 0)} · ↓ {formatBytes(ev.bytesRcvd || 0)}
+        {ev.appName ? ` · ${ev.appName}` : ''}
+        {ev.ruleRef ? ` · regra ${ev.ruleRef}` : ''}
+      </p>
+    </li>
+  );
+}
+
+/** Conexões recentes de um único IP de destino. */
+function IpConnections({ vendor, ip, minutes, blockedOnly, onInvestigate }: { vendor: FirewallVendor; ip: string; minutes: number; blockedOnly: boolean; onInvestigate: (q: string) => void }) {
+  const [events, setEvents] = useState<SyslogEvent[] | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setEvents(null);
+    setError(false);
+    fetchIpEvents(vendor, ip, minutes, blockedOnly, 12, ctrl.signal)
+      .then(setEvents)
+      .catch((e) => {
+        if ((e as Error).name !== 'AbortError') setError(true);
+      });
+    return () => ctrl.abort();
+  }, [vendor, ip, minutes, blockedOnly]);
+  return (
+    <div className="mt-1.5">
+      {error && <p className="text-red-500">Não foi possível buscar as conexões.</p>}
+      {!error && events === null && <p className="text-[var(--fw-text-muted)]">Buscando conexões…</p>}
+      {events && events.length === 0 && <p className="text-[var(--fw-text-muted)]">Nenhuma conexão encontrada no período.</p>}
+      {events && events.length > 0 && (
+        <ul className="space-y-1">
+          {events.map((ev) => (
+            <ConnRow key={ev.id} ev={ev} />
+          ))}
+        </ul>
+      )}
+      <button type="button" onClick={() => onInvestigate(ip)} className="mt-1.5 text-[11px] font-semibold text-[var(--fw-accent-mid)] hover:underline">
+        Abrir todas nos Logs
+      </button>
+    </div>
+  );
+}
+
+/** Conexões recentes dos IPs mais ativos do país, juntas e em ordem de horário. */
+function CountryFeed({ vendor, ips, minutes, blockedOnly }: { vendor: FirewallVendor; ips: BehaviorIp[]; minutes: number; blockedOnly: boolean }) {
+  const [events, setEvents] = useState<SyslogEvent[] | null>(null);
+  const key = ips.map((i) => i.ip).join(',');
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setEvents(null);
+    Promise.all(ips.map((i) => fetchIpEvents(vendor, i.ip, minutes, blockedOnly, 6, ctrl.signal).catch(() => [] as SyslogEvent[])))
+      .then((all) => {
+        if (!ctrl.signal.aborted) setEvents(all.flat().sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 25));
+      });
+    return () => ctrl.abort();
+  }, [vendor, key, minutes, blockedOnly]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (events === null) return <p className="mt-2 text-[var(--fw-text-muted)]">Buscando conexões…</p>;
+  if (events.length === 0) return <p className="mt-2 text-[var(--fw-text-muted)]">Nenhuma conexão encontrada no período.</p>;
+  return (
+    <ul className="mt-2 space-y-1">
+      {events.map((ev) => (
+        <ConnRow key={ev.id} ev={ev} />
+      ))}
+    </ul>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Painel do país (aberto ao clicar no mapa)
 // ---------------------------------------------------------------------------
 
 export function CountryDrawer({
+  vendor,
   code,
   report,
   trend,
   onClose,
   onInvestigate,
 }: {
+  vendor: FirewallVendor;
   code: string;
   report: BehaviorReport;
   trend: number[] | undefined;
   onClose: () => void;
   onInvestigate: (query: string) => void;
 }) {
+  const [view, setView] = useState<ConnView>('overview');
+  const [openIp, setOpenIp] = useState<string | null>(null);
+  useEffect(() => {
+    setView('overview');
+    setOpenIp(null);
+  }, [code]);
   const c = report.countries.find((x) => x.code === code);
   const ips = useMemo<BehaviorIp[]>(() => report.ips.filter((i) => i.country === code), [report, code]);
   const asns = useMemo(() => {
@@ -160,23 +273,72 @@ export function CountryDrawer({
       </div>
 
       <div className="mt-3 grid grid-cols-2 gap-2">
-        <div className="rounded-lg bg-[var(--fw-surface-alt)] p-2">
-          <p className="eyebrow">Conexões</p>
-          <p className="text-base font-semibold tabular-nums text-[var(--fw-heading)]">{fmt(c.connections)}</p>
-        </div>
-        <div className="rounded-lg bg-[var(--fw-surface-alt)] p-2">
-          <p className="eyebrow">Bloqueadas</p>
-          <p className="text-base font-semibold tabular-nums text-amber-500">{blockedPct.toFixed(0)}%</p>
-        </div>
-        <div className="rounded-lg bg-[var(--fw-surface-alt)] p-2">
-          <p className="eyebrow">IPs</p>
-          <p className="text-base font-semibold tabular-nums text-[var(--fw-heading)]">{fmt(c.ips)}</p>
-        </div>
-        <div className="rounded-lg bg-[var(--fw-surface-alt)] p-2">
-          <p className="eyebrow">Volume</p>
-          <p className="text-base font-semibold tabular-nums text-[var(--fw-heading)]">{formatBytes(c.bytes)}</p>
-        </div>
+        {(
+          [
+            ['conns', 'Conexões', fmt(c.connections), 'text-[var(--fw-heading)]'],
+            ['blocked', 'Bloqueadas', `${blockedPct.toFixed(0)}%`, 'text-amber-500'],
+            ['ips', 'IPs', fmt(c.ips), 'text-[var(--fw-heading)]'],
+            ['volume', 'Volume', formatBytes(c.bytes), 'text-[var(--fw-heading)]'],
+          ] as Array<[ConnView, string, string, string]>
+        ).map(([id, label, value, tone]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => {
+              setView(view === id ? 'overview' : id);
+              setOpenIp(null);
+            }}
+            aria-pressed={view === id}
+            title="Clique para ver as conexões relacionadas"
+            className={`rounded-lg p-2 text-left transition-colors border ${
+              view === id ? 'border-[var(--fw-accent-mid)] bg-[var(--fw-surface)]' : 'border-transparent bg-[var(--fw-surface-alt)] hover:border-[var(--fw-border-strong)]'
+            }`}
+          >
+            <p className="eyebrow">{label}</p>
+            <p className={`text-base font-semibold tabular-nums ${tone}`}>{value}</p>
+          </button>
+        ))}
       </div>
+
+      {view === 'overview' && <p className="mt-2 text-[10px] text-[var(--fw-text-subtle)]">Clique em um dos números para ver as conexões relacionadas.</p>}
+
+      {(view === 'conns' || view === 'blocked') && (
+        <div className="mt-3">
+          <p className="eyebrow">{view === 'blocked' ? 'Conexões bloqueadas recentes' : 'Conexões recentes'}</p>
+          <p className="text-[10px] text-[var(--fw-text-subtle)]">dos {Math.min(5, view === 'blocked' ? ips.filter((i) => i.blocked > 0).length : ips.length)} IPs mais ativos do país</p>
+          <CountryFeed
+            vendor={vendor}
+            ips={(view === 'blocked' ? [...ips].filter((i) => i.blocked > 0).sort((a, b) => b.blocked - a.blocked) : ips).slice(0, 5)}
+            minutes={report.minutes}
+            blockedOnly={view === 'blocked'}
+          />
+        </div>
+      )}
+
+      {(view === 'ips' || view === 'volume') && (
+        <div className="mt-3">
+          <p className="eyebrow">{view === 'volume' ? 'IPs por volume de dados' : 'IPs do país'}</p>
+          <ul className="mt-1 space-y-1">
+            {[...ips]
+              .sort((a, b) => (view === 'volume' ? b.bytes - a.bytes : b.connections - a.connections))
+              .slice(0, 30)
+              .map((ip) => (
+                <li key={ip.ip} className="rounded-md border border-[var(--fw-border)] px-2 py-1.5">
+                  <button type="button" onClick={() => setOpenIp(openIp === ip.ip ? null : ip.ip)} aria-expanded={openIp === ip.ip} className="flex w-full items-center justify-between gap-2 text-left">
+                    <span className="font-mono">{ip.ip}</span>
+                    <span className="flex items-center gap-1.5 tabular-nums text-[var(--fw-text-muted)]">
+                      {ip.categories.length > 0 && <span className="rounded bg-red-500/15 px-1 text-[10px] font-semibold text-red-500">ameaça</span>}
+                      {view === 'volume' ? formatBytes(ip.bytes) : `${fmt(ip.connections)} conex.`}
+                    </span>
+                  </button>
+                  {ip.asnOrg && <p className="text-[10px] text-[var(--fw-text-subtle)] truncate">{ip.asnOrg} (AS{ip.asn})</p>}
+                  {openIp === ip.ip && <IpConnections vendor={vendor} ip={ip.ip} minutes={report.minutes} blockedOnly={false} onInvestigate={onInvestigate} />}
+                </li>
+              ))}
+            {ips.length === 0 && <li className="text-[var(--fw-text-muted)]">Sem IPs detalhados para este país no período.</li>}
+          </ul>
+        </div>
+      )}
 
       <div className="mt-3">
         <div className="flex justify-between text-[10px] text-[var(--fw-text-muted)]">
