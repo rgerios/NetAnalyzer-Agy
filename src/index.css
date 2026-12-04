@@ -684,6 +684,7 @@ article.bg-white.border.rounded-lg {
 .glow-blue .recharts-area-curve { filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.65)); }
 .glow-amber .recharts-area-curve { filter: drop-shadow(0 0 5px rgba(255, 153, 0, 0.6)); }
 .glow-teal .recharts-area-curve { filter: drop-shadow(0 0 5px rgba(45, 212, 191, 0.6)); }
+.glow-teal .recharts-line-curve { filter: drop-shadow(0 0 6px rgba(45, 212, 191, 0.7)); }
 .glow-red .recharts-area-curve { filter: drop-shadow(0 0 5px rgba(248, 113, 113, 0.6)); }
 .donut-glow { filter: drop-shadow(0 0 14px color-mix(in srgb, var(--glow, #3b82f6) 35%, transparent)); }
 

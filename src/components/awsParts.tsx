@@ -1,9 +1,9 @@
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { HttpEndpointRow, HttpInsights } from '../../shared/httpInsights.ts';
 import { formatBytes } from '../../shared/destinations.ts';
 import { wellKnownService } from '../../shared/ports.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import { AXIS_TICK, AlbKpis, ChartTip, GRAD, SeriesDefs, StatusDonut, TrafficChart, useIntroAnimation, type TipRow } from './awsCharts.tsx';
 
 export function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: 'warn' | 'bad' }) {
@@ -416,6 +416,12 @@ export function PeriodSelector({ minutes, onChange }: { minutes: number; onChang
   );
 }
 
+const TL_STYLE_KEY = 'fwaudit:timeline-style';
+type TlStyle = 'bars' | 'bars-line';
+/** Animação mais lenta que o padrão do recharts (400 ms): barras 900 ms e linha 1,5 s. */
+const TL_BAR_MS = 900;
+const TL_LINE_MS = 1500;
+
 export function TimelineChart({
   data,
   okLabel = 'Permitidos',
@@ -429,6 +435,19 @@ export function TimelineChart({
 }) {
   const id = useId().replace(/:/g, '');
   const intro = useIntroAnimation();
+  const [style, setStyle] = useState<TlStyle>(() => (typeof localStorage !== 'undefined' && localStorage.getItem(TL_STYLE_KEY) === 'bars' ? 'bars' : 'bars-line'));
+  // anima na primeira exibição e quando o usuário troca o estilo
+  const [toggled, setToggled] = useState(false);
+  const animate = intro || toggled;
+  const choose = (v: TlStyle) => {
+    setStyle(v);
+    setToggled(true);
+    try {
+      localStorage.setItem(TL_STYLE_KEY, v);
+    } catch {
+      /* sem armazenamento: só não lembra a escolha */
+    }
+  };
   const spanMs = data.length > 1 ? Date.parse(data[data.length - 1].t) - Date.parse(data[0].t) : 0;
   const timeOnly = spanMs < 36 * 3_600_000;
   const rows = data.map((p, i) => ({
@@ -436,25 +455,57 @@ export function TimelineChart({
     t: new Date(p.t).toLocaleString('pt-BR', timeOnly ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', hour: '2-digit', minute: '2-digit' }),
     ok: p.allowed,
     bad: p.blocked,
+    total: p.allowed + p.blocked,
   }));
   if (rows.length === 0) return <p className="text-xs text-[var(--fw-text-muted)]">Sem dados no período.</p>;
+  const withLine = style === 'bars-line';
   const tip = {
     ok: { name: okLabel, color: GRAD.requests[1], fmt: nf },
     bad: { name: badLabel, color: GRAD.errors[0], fmt: nf },
+    ...(withLine ? { total: { name: 'Total', color: GRAD.teal[0], fmt: nf } } : {}),
   };
+  const seg = (active: boolean) =>
+    `px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${active ? 'bg-[var(--fw-surface)] text-[var(--fw-heading)] shadow-xs' : 'text-[var(--fw-text-muted)] hover:text-[var(--fw-heading)]'}`;
   return (
-    <div style={{ height }}>
-      <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={rows} margin={{ left: 0, right: 8, top: 8, bottom: 0 }}>
-          <SeriesDefs id={id} series={[{ key: 'requests' }, { key: 'errors' }]} />
-          <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
-          <XAxis dataKey="i" tickFormatter={(i) => rows[Number(i)]?.t ?? ''} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={28} />
-          <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} width={44} allowDecimals={false} />
-          <Tooltip cursor={{ fill: 'color-mix(in srgb, var(--fw-border) 45%, transparent)' }} content={(p) => <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} rows={tip} />} />
-          <Bar dataKey="ok" stackId="a" fill={`url(#requests-f-${id})`} radius={[0, 0, 0, 0]} maxBarSize={22} isAnimationActive={intro} />
-          <Bar dataKey="bad" stackId="a" fill={`url(#errors-f-${id})`} radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={intro} />
-        </BarChart>
-      </ResponsiveContainer>
+    <div>
+      <div className="mb-2 flex justify-end">
+        <div className="inline-flex gap-0.5 rounded-lg bg-[var(--fw-surface-alt)] p-0.5" role="group" aria-label="Estilo do gráfico">
+          <button type="button" aria-pressed={!withLine} onClick={() => choose('bars')} className={seg(!withLine)}>
+            Barras
+          </button>
+          <button type="button" aria-pressed={withLine} onClick={() => choose('bars-line')} className={seg(withLine)}>
+            Barras + linha
+          </button>
+        </div>
+      </div>
+      <div style={{ height }} className="glow-teal">
+        <ResponsiveContainer width="100%" height="100%">
+          <ComposedChart data={rows} margin={{ left: 0, right: 8, top: 8, bottom: 0 }}>
+            <SeriesDefs id={id} series={[{ key: 'requests' }, { key: 'errors' }, { key: 'teal' }]} />
+            <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
+            <XAxis dataKey="i" tickFormatter={(i) => rows[Number(i)]?.t ?? ''} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={28} />
+            <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} width={44} allowDecimals={false} />
+            <Tooltip cursor={{ fill: 'color-mix(in srgb, var(--fw-border) 45%, transparent)' }} content={(p) => <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} rows={tip} />} />
+            <Bar dataKey="ok" stackId="a" fill={`url(#requests-f-${id})`} radius={[0, 0, 0, 0]} maxBarSize={22} isAnimationActive={animate} animationDuration={TL_BAR_MS} animationEasing="ease-out" />
+            <Bar dataKey="bad" stackId="a" fill={`url(#errors-f-${id})`} radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={animate} animationDuration={TL_BAR_MS} animationEasing="ease-out" />
+            {withLine && (
+              <Line
+                key="total-line"
+                type="monotone"
+                dataKey="total"
+                stroke={`url(#teal-s-${id})`}
+                strokeWidth={2.5}
+                dot={false}
+                activeDot={{ r: 4, strokeWidth: 2, stroke: '#fff' }}
+                isAnimationActive={animate}
+                animationBegin={TL_BAR_MS / 2}
+                animationDuration={TL_LINE_MS}
+                animationEasing="ease-in-out"
+              />
+            )}
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
     </div>
   );
 }
