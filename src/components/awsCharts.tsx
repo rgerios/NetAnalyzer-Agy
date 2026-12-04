@@ -1,6 +1,6 @@
 /** Gráficos do painel do ALB (usados na tela normal e no modo TV). */
 import { useId } from 'react';
-import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, latestMarker, strokeFor, useIntroAnimation, type TipRow, ANIM_BAR_MS, ANIM_LINE_MS } from './chartKit.tsx';
+import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, latestMarker, strokeFor, useIntroAnimation, type TipRow, ANIM_BAR_MS, ANIM_LINE_MS, RangeHint, useRangeDrag, type TimeRangePick } from './chartKit.tsx';
 export { AXIS_TICK, ChartTip, GRAD, SeriesDefs, useIntroAnimation, type TipRow } from './chartKit.tsx';
 import { Area, AreaChart, Bar, CartesianGrid, ComposedChart, Pie, PieChart, ReferenceDot, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { HttpInsights } from '../../shared/httpInsights.ts';
@@ -34,9 +34,10 @@ export function latestPoint<T extends { t: string }>(timeline: T[], hasData: (p:
 export const pointTime = (iso: string): string => clock(iso, false);
 
 /** Requisições (área, eixo esquerdo), p95 do tempo total (linha, eixo direito) e erros 5xx (barras). */
-export function TrafficChart({ data, height = 230 }: { data: HttpInsights['timeline']; height?: number | `${number}%` }) {
+export function TrafficChart({ data, height = 230, onSelectRange }: { data: HttpInsights['timeline']; height?: number | `${number}%`; onSelectRange?: TimeRangePick }) {
   const id = useId().replace(/:/g, '');
   const intro = useIntroAnimation();
+  const drag = useRangeDrag(data.map((p) => p.t), onSelectRange);
   if (data.length === 0) return <p className="text-xs text-[var(--fw-text-muted)]">Sem dados no período.</p>;
   const withDay = Date.parse(data[data.length - 1].t) - Date.parse(data[0].t) >= 36 * 3_600_000;
   // sem requisições não existe latência: a linha é interrompida em vez de cair para zero
@@ -57,7 +58,7 @@ export function TrafficChart({ data, height = 230 }: { data: HttpInsights['timel
       ]} />
       <div className="flex-1 min-h-0">
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={rows} margin={{ left: 0, right: 8, top: 18, bottom: 0 }}>
+          <ComposedChart data={rows} margin={{ left: 0, right: 8, top: 18, bottom: 0 }} {...drag.chartProps} style={drag.active ? { cursor: 'crosshair', userSelect: 'none' } : undefined}>
             <SeriesDefs id={id} series={[{ key: 'requests', fill: true }, { key: 'p95' }, { key: 'errors' }]} />
             <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
             <XAxis dataKey="i" tickFormatter={(i) => rows[Number(i)]?.t ?? ''} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={36} />
@@ -68,9 +69,11 @@ export function TrafficChart({ data, height = 230 }: { data: HttpInsights['timel
             <Area className="glow-blue" yAxisId="l" type="monotone" dataKey="req" stroke={strokeFor(`requests-s-${id}`, rows.map((r) => r.req), GRAD.requests[1])} strokeWidth={2.5} fill={`url(#requests-f-${id})`} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
             <Area className="glow-amber" yAxisId="r" type="monotone" dataKey="p95" stroke={strokeFor(`p95-s-${id}`, rows.map((r) => r.p95), GRAD.p95[0])} strokeWidth={2} fill="none" dot={false} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
             {rows[li].req > 0 && <ReferenceDot yAxisId="l" x={li} y={rows[li].req} r={0} ifOverflow="visible" shape={latestMarker(nf(rows[li].req), GRAD.requests[1])} />}
+          {drag.area('l')}
           </ComposedChart>
         </ResponsiveContainer>
       </div>
+      {drag.active && <RangeHint />}
     </div>
   );
 }
@@ -205,9 +208,10 @@ const blockedPct = (p: { allowed: number; blocked: number }): number | null =>
   p.allowed + p.blocked > 0 ? (p.blocked / (p.allowed + p.blocked)) * 100 : null;
 
 /** Permitidos (área) e bloqueados (barras) à esquerda; percentual bloqueado (linha) à direita. */
-export function FlowChart({ data, kind, height = 230 }: { data: FacetTimelinePoint[]; kind: FlowKind; height?: number | `${number}%` }) {
+export function FlowChart({ data, kind, height = 230, onSelectRange }: { data: FacetTimelinePoint[]; kind: FlowKind; height?: number | `${number}%`; onSelectRange?: TimeRangePick }) {
   const id = useId().replace(/:/g, '');
   const intro = useIntroAnimation();
+  const drag = useRangeDrag(data.map((p) => p.t), onSelectRange);
   if (data.length === 0) return <p className="text-xs text-[var(--fw-text-muted)]">Sem dados no período.</p>;
   const withDay = Date.parse(data[data.length - 1].t) - Date.parse(data[0].t) >= 36 * 3_600_000;
   // o último intervalo ainda está enchendo: com poucos eventos o percentual saltaria sem significado
@@ -229,7 +233,7 @@ export function FlowChart({ data, kind, height = 230 }: { data: FacetTimelinePoi
       ]} />
       <div className="flex-1 min-h-0">
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={rows} margin={{ left: 0, right: 8, top: 18, bottom: 0 }}>
+          <ComposedChart data={rows} margin={{ left: 0, right: 8, top: 18, bottom: 0 }} {...drag.chartProps} style={drag.active ? { cursor: 'crosshair', userSelect: 'none' } : undefined}>
             <SeriesDefs id={id} series={[{ key: 'requests', fill: true }, { key: 'p95' }, { key: 'errors' }]} />
             <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
             <XAxis dataKey="i" tickFormatter={(i) => rows[Number(i)]?.t ?? ''} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={36} />
@@ -241,9 +245,11 @@ export function FlowChart({ data, kind, height = 230 }: { data: FacetTimelinePoi
             <Area className="glow-blue" yAxisId="l" type="monotone" dataKey="ok" stroke={strokeFor(`requests-s-${id}`, rows.map((r) => r.ok), GRAD.requests[1])} strokeWidth={2.5} fill={`url(#requests-f-${id})`} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
             <Area className="glow-amber" yAxisId="r" type="monotone" dataKey="pct" stroke={strokeFor(`p95-s-${id}`, rows.map((r) => r.pct), GRAD.p95[0])} strokeWidth={2} fill="none" dot={false} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
             {rows[li].ok > 0 && <ReferenceDot yAxisId="l" x={li} y={rows[li].ok} r={0} ifOverflow="visible" shape={latestMarker(nf(rows[li].ok), GRAD.requests[1])} />}
+          {drag.area('l')}
           </ComposedChart>
         </ResponsiveContainer>
       </div>
+      {drag.active && <RangeHint />}
     </div>
   );
 }

@@ -133,10 +133,18 @@ function ConnectionSection({ report }: { report: FacetReport }) {
   );
 }
 
+function rangeLabel(from: number, to: number): string {
+  const f = (ms: number) => new Date(ms).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  return `${f(from)} → ${f(to)}`;
+}
+
 export function AwsLogView({ vendor, resource, refreshToken, onDataChanged, onAnalyzeEvent }: Props) {
   const meta = META[resource];
   const [tab, setTab] = useState<'panel' | 'events'>('panel');
   const [minutes, setMinutes] = useState(30);
+  const [range, setRange] = useState<{ from: number; to: number } | null>(null);
+  const pickRange = useCallback((from: number, to: number) => setRange({ from, to }), []);
+  const rangeQs = range ? `&from=${range.from}&to=${range.to}` : '';
   const [loading, setLoading] = useState(true);
   const [facets, setFacets] = useState<FacetReport | null>(null);
   const [http, setHttp] = useState<HttpInsights | null>(null);
@@ -162,9 +170,9 @@ export function AwsLogView({ vendor, resource, refreshToken, onDataChanged, onAn
     // A atualização automática é silenciosa, sem piscar o indicador de carregamento
     if (lastTick.current === autoTick) setLoading(true);
     lastTick.current = autoTick;
-    const url = resource === 'alb' ? `/cloud/http-insights?minutes=${minutes}` : `/cloud/facets?kind=${resource}&minutes=${minutes}`;
+    const url = resource === 'alb' ? `/cloud/http-insights?minutes=${minutes}${rangeQs}` : `/cloud/facets?kind=${resource}&minutes=${minutes}${rangeQs}`;
     if (resource === 'alb') {
-      fetch(vendorApiUrl(vendor, `/cloud/facets?kind=albconn&minutes=${minutes}`))
+      fetch(vendorApiUrl(vendor, `/cloud/facets?kind=albconn&minutes=${minutes}${rangeQs}`))
         .then((r) => (r.ok ? (r.json() as Promise<FacetReport>) : null))
         .then((d) => alive && setConn(d))
         .catch(() => undefined);
@@ -185,7 +193,7 @@ export function AwsLogView({ vendor, resource, refreshToken, onDataChanged, onAn
     return () => {
       alive = false;
     };
-  }, [vendor, resource, minutes, refreshToken, tab, autoTick]);
+  }, [vendor, resource, minutes, rangeQs, refreshToken, tab, autoTick]);
 
   const connEvents = conn?.totals.events ?? 0;
   const empty = resource === 'alb' ? (!http || http.requests === 0) && connEvents === 0 : !facets || facets.totals.events === 0;
@@ -199,7 +207,15 @@ export function AwsLogView({ vendor, resource, refreshToken, onDataChanged, onAn
         right={
           tab === 'panel' ? (
             <div className="flex items-center gap-2">
-              <PeriodSelector minutes={minutes} onChange={setMinutes} loading={loading} />
+              <PeriodSelector
+                minutes={minutes}
+                onChange={(m) => {
+                  setRange(null);
+                  setMinutes(m);
+                }}
+                loading={loading}
+                custom={range ? { label: rangeLabel(range.from, range.to), onClear: () => setRange(null) } : undefined}
+              />
               <button
                   type="button"
                   onClick={() => {
@@ -258,7 +274,7 @@ export function AwsLogView({ vendor, resource, refreshToken, onDataChanged, onAn
             </p>
           )}
 
-          {resource === 'alb' && http && http.requests > 0 && <HttpInsightsSection ins={http} />}
+          {resource === 'alb' && http && http.requests > 0 && <HttpInsightsSection ins={http} onSelectRange={pickRange} />}
           {resource === 'alb' && conn && connEvents > 0 && <ConnectionSection report={conn} />}
           {resource === 'alb' && !loading && !error && connEvents === 0 && http && http.requests > 0 && (
             <p className="text-[11px] text-[var(--fw-text-muted)]">
@@ -273,7 +289,7 @@ export function AwsLogView({ vendor, resource, refreshToken, onDataChanged, onAn
               </div>
               <div className="grid lg:grid-cols-3 gap-4">
                 <HttpPanel title="Linha do tempo" wide>
-                  <FlowChart data={facets.timeline} kind={resource} height={280} />
+                  <FlowChart data={facets.timeline} kind={resource} height={280} onSelectRange={pickRange} />
                 </HttpPanel>
                 <HttpPanel title={`${FLOW_LABELS[resource].ok} e ${FLOW_LABELS[resource].bad.toLowerCase()}`}>
                   <div className="h-full grid content-center">

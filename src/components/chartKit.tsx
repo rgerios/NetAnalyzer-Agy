@@ -1,5 +1,6 @@
 /** Primitivos visuais compartilhados pelos gráficos de todos os ambientes (AWS, SonicWall e FortiGate). */
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { ReferenceArea } from 'recharts';
 
 /** Degradês das séries (do início ao fim da linha): azul → ciano, âmbar e vermelho → rosa. */
 export const GRAD = {
@@ -149,4 +150,53 @@ export function BarLineToggle({ withLine, onChange, className = '' }: { withLine
       </button>
     </div>
   );
+}
+
+export type TimeRangePick = (fromMs: number, toMs: number) => void;
+
+/**
+ * Seleção por arraste sobre um gráfico de série temporal (eixo X = índice do ponto): ao soltar, devolve o
+ * intervalo [início do primeiro ponto, fim do último ponto] para o filtro de período.
+ */
+export function useRangeDrag(times: string[], onSelect?: TimeRangePick) {
+  const [sel, setSel] = useState<{ a: number; b: number } | null>(null);
+  const selRef = useRef(sel);
+  selRef.current = sel;
+  const at = (s: unknown): number | null => {
+    const st = s as { activeTooltipIndex?: number | string | null; activeLabel?: number | string | null };
+    const n = Number(st?.activeTooltipIndex ?? st?.activeLabel);
+    return Number.isInteger(n) && n >= 0 && n < times.length ? n : null;
+  };
+  const finish = () => {
+    const cur = selRef.current;
+    setSel(null);
+    if (!cur || cur.a === cur.b || !onSelect) return;
+    const lo = Math.min(cur.a, cur.b);
+    const hi = Math.max(cur.a, cur.b);
+    const step = times.length > 1 ? Date.parse(times[1]) - Date.parse(times[0]) : 60_000;
+    onSelect(Date.parse(times[lo]), Date.parse(times[hi]) + step);
+  };
+  const chartProps = onSelect
+    ? {
+        onMouseDown: (s: unknown) => {
+          const i = at(s);
+          if (i !== null) setSel({ a: i, b: i });
+        },
+        onMouseMove: (s: unknown) => {
+          const i = at(s);
+          if (i !== null && selRef.current) setSel({ a: selRef.current.a, b: i });
+        },
+        onMouseUp: finish,
+        onMouseLeave: () => setSel(null),
+      }
+    : {};
+  const area = (yAxisId?: string | number): ReactNode =>
+    sel && sel.a !== sel.b ? (
+      <ReferenceArea yAxisId={yAxisId} x1={Math.min(sel.a, sel.b)} x2={Math.max(sel.a, sel.b)} fill="#38bdf8" fillOpacity={0.18} stroke="#38bdf8" strokeOpacity={0.7} ifOverflow="visible" />
+    ) : null;
+  return { chartProps, area, active: Boolean(onSelect) };
+}
+
+export function RangeHint() {
+  return <p className="mt-1 text-[10px] text-[var(--fw-text-faint)]">Dica: arraste sobre um pico do gráfico para filtrar exatamente esse intervalo.</p>;
 }

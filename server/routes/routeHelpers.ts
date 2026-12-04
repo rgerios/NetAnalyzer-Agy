@@ -9,6 +9,20 @@ export function radarMinutes(req: express.Request): number {
   return Number.isFinite(raw) && raw > 0 ? Math.min(43200, Math.floor(raw)) : 0;
 }
 
+export interface RadarRange {
+  fromMs: number;
+  toMs: number;
+}
+
+/** Intervalo absoluto (?from=&to= em ms desde a época), usado ao arrastar sobre um pico do gráfico. */
+export function radarRange(req: express.Request): RadarRange | undefined {
+  const fromMs = Number(req.query.from);
+  const toMs = Number(req.query.to);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs <= 0 || toMs <= fromMs) return undefined;
+  if (toMs - fromMs > 43200 * 60_000) return undefined;
+  return { fromMs: Math.floor(fromMs), toMs: Math.ceil(toMs) };
+}
+
 export function aggTtl(minutes: number): number {
   return minutes > 0 && minutes <= 360 ? 15_000 : 45_000;
 }

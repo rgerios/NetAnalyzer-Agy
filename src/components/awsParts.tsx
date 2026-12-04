@@ -4,9 +4,9 @@ import { formatBytes } from '../../shared/destinations.ts';
 import { wellKnownService } from '../../shared/ports.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
 import { useEffect, useId, useState } from 'react';
-import { Check, Clock } from 'lucide-react';
+import { Check, Clock, X } from 'lucide-react';
 import { AXIS_TICK, AlbKpis, ChartTip, GRAD, SeriesDefs, StatusDonut, TrafficChart, useIntroAnimation, type TipRow } from './awsCharts.tsx';
-import { ANIM_BAR_MS, ANIM_LINE_MS, BarLineToggle, useBarLineStyle } from './chartKit.tsx';
+import { ANIM_BAR_MS, ANIM_LINE_MS, BarLineToggle, useBarLineStyle, type TimeRangePick } from './chartKit.tsx';
 
 export function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: 'warn' | 'bad' }) {
   return (
@@ -234,7 +234,7 @@ function SlowRequestsTable({ rows }: { rows: HttpInsights['slowRequests'] }) {
 }
 
 /** Análise de aplicação dos access logs do ALB: status, latência, endpoints, clientes, TLS, WAF e targets. */
-export function HttpInsightsSection({ ins }: { ins: HttpInsights }) {
+export function HttpInsightsSection({ ins, onSelectRange }: { ins: HttpInsights; onSelectRange?: TimeRangePick }) {
   return (
     <div className="space-y-4" aria-label="Análise de aplicação (ALB)">
       <div>
@@ -257,7 +257,7 @@ export function HttpInsightsSection({ ins }: { ins: HttpInsights }) {
       </div>
 
       <HttpPanel title="Volume, erros 5xx e latência no tempo">
-        <TrafficChart data={ins.timeline} height={280} />
+        <TrafficChart data={ins.timeline} height={280} onSelectRange={onSelectRange} />
       </HttpPanel>
 
       <div className="grid lg:grid-cols-2 gap-4 items-start">
@@ -402,16 +402,27 @@ export function PeriodSelector({
   minutes,
   onChange,
   loading = false,
+  custom,
 }: {
   minutes: number;
   onChange: (m: number) => void;
   loading?: boolean;
+  /** Intervalo escolhido arrastando sobre o gráfico: some a seleção dos botões e mostra um chip para limpar. */
+  custom?: { label: string; onClear: () => void };
 }) {
-  const [pending, setPending] = useState(minutes);
-  useEffect(() => setPending(minutes), [minutes]);
-  const dirty = pending !== minutes;
+  const [pending, setPending] = useState(custom ? -1 : minutes);
+  useEffect(() => setPending(custom ? -1 : minutes), [minutes, custom]);
+  const dirty = custom ? pending !== -1 : pending !== minutes;
   return (
-    <div className="inline-flex items-center gap-2">
+    <div className="inline-flex flex-wrap items-center gap-2">
+      {custom && (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md bg-[var(--fw-surface-alt)] text-[var(--fw-heading)]" title="Intervalo escolhido no gráfico">
+          <Clock className="w-3.5 h-3.5 text-[var(--fw-accent-mid)]" aria-hidden="true" /> {custom.label}
+          <button type="button" onClick={custom.onClear} aria-label="Voltar ao período padrão" className="text-[var(--fw-text-subtle)] hover:text-[var(--fw-heading)]">
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </span>
+      )}
       <div className="inline-flex p-1 bg-[var(--fw-surface-alt)] rounded-md" role="group" aria-label="Período">
         {AWS_PERIODS.map((r) => (
           <button

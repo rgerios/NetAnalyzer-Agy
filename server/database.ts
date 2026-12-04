@@ -1309,9 +1309,10 @@ export class PostgresStore {
     siteId: string,
     sinceIso: string,
     groupLimit = 100_000,
-    bucketSec = 3600
+    bucketSec = 3600,
+    untilIso?: string
   ) {
-    return aggregateHttpInsightsDb(this.getPool(), siteId, sinceIso, groupLimit, bucketSec);
+    return aggregateHttpInsightsDb(this.getPool(), siteId, sinceIso, groupLimit, bucketSec, untilIso);
   }
 
   /** "Top N" por campo para os painéis de VPC Flow Logs e WAF. */
@@ -1326,14 +1327,15 @@ export class PostgresStore {
       metric?: 'count' | 'bytes';
     }>,
     bucketSec = 3600,
-    extraWhere = ''
+    extraWhere = '',
+    untilIso?: string
   ) {
-    return aggregateFacetsDb(this.getPool(), siteId, sinceIso, category, specs, bucketSec, extraWhere);
+    return aggregateFacetsDb(this.getPool(), siteId, sinceIso, category, specs, bucketSec, extraWhere, untilIso);
   }
 
   /** Resumo por recurso (ALB, VPC Flow Logs, WAF) para os cartões da Visão Geral. */
-  async aggregateCategorySummary(siteId: string, sinceIso: string, bucketSec = 3600) {
-    return aggregateCategorySummaryDb(this.getPool(), siteId, sinceIso, bucketSec);
+  async aggregateCategorySummary(siteId: string, sinceIso: string, bucketSec = 3600, untilIso?: string) {
+    return aggregateCategorySummaryDb(this.getPool(), siteId, sinceIso, bucketSec, untilIso);
   }
 
   /** Ranking das portas de destino mais acessadas, agregado no banco. */

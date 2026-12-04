@@ -37,7 +37,7 @@ import { buildHttpInsights, rowsFromAlbEvents } from '../httpInsights.ts';
 import type { createIntel } from '../intel.ts';
 import { REPORT_HTML_CSP } from '../securityGuards.ts';
 import type { FirewallSiteRecord, FirewallVendor } from '../types.ts';
-import { aggTtl, radarMinutes, type AsyncRouteWrapper, type createAggregateCache } from './routeHelpers.ts';
+import { aggTtl, radarMinutes, radarRange, type RadarRange, type AsyncRouteWrapper, type createAggregateCache } from './routeHelpers.ts';
 
 export interface AwsCloudRoutesOptions {
   router: express.Router;
@@ -250,16 +250,35 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
     return promise;
   }
 
+  /** Janela de consulta: "últimos N minutos" ou um intervalo absoluto escolhido arrastando sobre o gráfico. */
+  function windowOf(minutes: number, range?: RadarRange) {
+    const eff = range ? Math.max(1, Math.ceil((range.toMs - range.fromMs) / 60_000)) : minutes;
+    const fromMs = range ? range.fromMs : minutes > 0 ? Date.now() - minutes * 60_000 : undefined;
+    return {
+      minutes: eff,
+      sinceIso: fromMs !== undefined ? new Date(fromMs).toISOString() : undefined,
+      untilIso: range ? new Date(range.toMs).toISOString() : undefined,
+      untilMs: range ? range.toMs : Number.POSITIVE_INFINITY,
+      nowMs: range ? range.toMs : Date.now(),
+      key: range ? `r${range.fromMs}-${range.toMs}` : String(minutes),
+    };
+  }
+
   async function computeFacets(
     site: FirewallSiteRecord,
     kind: AwsLogKind,
-    minutes: number
+    minutesIn: number,
+    range?: RadarRange
   ): Promise<FacetReport> {
-    return getCachedAwsResult(`facets|${kind}|${site.id}|${minutes}`, site, async () => {
-    const sinceIso =
-      minutes > 0 ? new Date(Date.now() - minutes * 60 * 1000).toISOString() : undefined;
+    const w = windowOf(minutesIn, range);
+    const minutes = w.minutes;
+    return getCachedAwsResult(`facets|${kind}|${site.id}|${w.key}`, site, async () => {
+    const sinceIso = w.sinceIso;
     const memoryEvents = sinceIso
-      ? site.syslogs.filter((ev) => resolveEventTimeMs(ev) >= Date.parse(sinceIso))
+      ? site.syslogs.filter((ev) => {
+          const t = resolveEventTimeMs(ev);
+          return t >= Date.parse(sinceIso) && t <= w.untilMs;
+        })
       : site.syslogs;
     const oldestInMemory =
       site.syslogs.length > 0 ? site.syslogs[site.syslogs.length - 1]?.ingestedAt : null;
@@ -274,7 +293,7 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
     if (needDb) {
       const specs = FACETS[kind];
       const agg = await cachedAggregate(
-        `facets|${kind}|${site.id}|${minutes}`,
+        `facets|${kind}|${site.id}|${w.key}`,
         aggTtl(minutes),
         () =>
           pgStore.aggregateFacets(
@@ -283,7 +302,8 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
             KIND_CATEGORY[kind],
             specs,
             bucketSec,
-            KIND_SQL_FILTER[kind] ?? ''
+            KIND_SQL_FILTER[kind] ?? '',
+            w.untilIso
           )
       );
       if (!agg.timedOut) {
@@ -308,20 +328,25 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
       if (!f.ip) continue;
       for (const it of f.items) it.country = intel.lookup(it.key).country;
     }
-    const timeline = padTimeline(result.timeline, minutes, bucketSec, (t) => ({ t, allowed: 0, blocked: 0 }));
+    const timeline = padTimeline(result.timeline, minutes, bucketSec, (t) => ({ t, allowed: 0, blocked: 0 }), w.nowMs);
     return { kind, minutes, generatedAt: new Date().toISOString(), dataSource, ...result, timeline };
     });
   }
 
   async function computeHttpInsights(
     site: FirewallSiteRecord,
-    minutes: number
+    minutesIn: number,
+    range?: RadarRange
   ): Promise<HttpInsights> {
-    return getCachedAwsResult(`http|${site.id}|${minutes}`, site, async () => {
-    const sinceIso =
-      minutes > 0 ? new Date(Date.now() - minutes * 60 * 1000).toISOString() : undefined;
+    const w = windowOf(minutesIn, range);
+    const minutes = w.minutes;
+    return getCachedAwsResult(`http|${site.id}|${w.key}`, site, async () => {
+    const sinceIso = w.sinceIso;
     const memoryEvents = sinceIso
-      ? site.syslogs.filter((ev) => resolveEventTimeMs(ev) >= Date.parse(sinceIso))
+      ? site.syslogs.filter((ev) => {
+          const t = resolveEventTimeMs(ev);
+          return t >= Date.parse(sinceIso) && t <= w.untilMs;
+        })
       : site.syslogs;
     const oldestInMemory =
       site.syslogs.length > 0 ? site.syslogs[site.syslogs.length - 1]?.ingestedAt : null;
@@ -335,12 +360,13 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
     let dataSource: 'memory' | 'database' = 'memory';
     let truncated = false;
     if (needDb) {
-      const agg = await cachedAggregate(`http|${site.id}|${minutes}`, aggTtl(minutes), () =>
+      const agg = await cachedAggregate(`http|${site.id}|${w.key}`, aggTtl(minutes), () =>
         pgStore.aggregateHttpInsights(
           site.id,
           sinceIso ?? new Date(0).toISOString(),
           100_000,
-          bucketSec
+          bucketSec,
+          w.untilIso
         )
       );
       if (agg.timedOut) {
@@ -354,7 +380,7 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
     const insights = buildHttpInsights({ ...rows, minutes, dataSource, truncated });
     insights.timeline = padTimeline(insights.timeline, minutes, bucketSec, (t) => ({
       t, requests: 0, errors5xx: 0, avgTargetMs: 0, p95Ms: 0, maxMs: 0,
-    }));
+    }), w.nowMs);
     return insights;
     });
   }
@@ -407,7 +433,7 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
         res.status(400).json({ error: 'Informe kind=vpcflow, waf ou albconn.' });
         return;
       }
-      res.json(await computeFacets(site, kind, radarMinutes(req)));
+      res.json(await computeFacets(site, kind, radarMinutes(req), radarRange(req)));
     })
   );
 
@@ -455,7 +481,7 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
     '/cloud/http-insights',
     asyncRoute(async (req, res) => {
       const site = siteFor(req);
-      res.json(await computeHttpInsights(site, radarMinutes(req)));
+      res.json(await computeHttpInsights(site, radarMinutes(req), radarRange(req)));
     })
   );
 

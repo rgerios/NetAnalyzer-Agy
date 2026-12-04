@@ -283,7 +283,8 @@ export async function aggregateHttpInsightsDb(
   siteId: string,
   sinceIso: string,
   groupLimit = 100_000,
-  bucketSec = 3600
+  bucketSec = 3600,
+  untilIso?: string
 ): Promise<{
   groups: Array<{
     host: string;
@@ -346,7 +347,7 @@ export async function aggregateHttpInsightsDb(
   const bytes = (key: string) => `COALESCE(NULLIF(payload_json->>'${key}', '')::numeric, 0) AS "${key}"`;
   const textKeys = ['host', 'method', 'path', 'pathGroup', 'status', 'targetIp', 'targetGroup', 'wafActions', 'uaFamily', 'tlsVersion', 'tlsCipher', 'tlsReused', 'traceId'];
   const numKeys = ['totalTime', 'reqTime', 'targetTime', 'respTime'];
-  const where = `site_id = $1 AND event_at >= $2 AND action <> 'system' AND payload_json#>>'{meta,method}' IS NOT NULL AND payload_json->>'categoryName' = 'Application Load Balancer'`;
+  const where = `site_id = $1 AND event_at >= $2${untilSql(untilIso)} AND action <> 'system' AND payload_json#>>'{meta,method}' IS NOT NULL AND payload_json->>'categoryName' = 'Application Load Balancer'`;
   const bs = Math.max(1, Math.floor(bucketSec));
   const client = await pool.connect();
   try {
@@ -480,7 +481,8 @@ export async function aggregateFacetsDb(
     metric?: 'count' | 'bytes';
   }>,
   bucketSec = 3600,
-  extraWhere = ''
+  extraWhere = '',
+  untilIso?: string
 ): Promise<{
   totals: { events: number; blocked: number; allowed: number; bytes: number; packets: number };
   timeline: Array<{ t: string; allowed: number; blocked: number }>;
@@ -490,7 +492,7 @@ export async function aggregateFacetsDb(
   const timeoutMs = Math.max(5000, Number(process.env.REPORT_QUERY_TIMEOUT_MS) || 60_000);
   const bytes = `(COALESCE(NULLIF(payload_json->>'bytesSent', '')::numeric, 0) + COALESCE(NULLIF(payload_json->>'bytesRcvd', '')::numeric, 0))`;
   const blocked = `action IN ('drop','deny','reset')`;
-  const base = `site_id = $1 AND event_at >= $2 AND action <> 'system' AND payload_json->>'categoryName' = $3${extraWhere ? ` AND ${extraWhere}` : ''}`;
+  const base = `site_id = $1 AND event_at >= $2${untilSql(untilIso)} AND action <> 'system' AND payload_json->>'categoryName' = $3${extraWhere ? ` AND ${extraWhere}` : ''}`;
   const params = [siteId, sinceIso, category];
   const bs = Math.max(1, Math.floor(bucketSec));
   const client = await pool.connect();
@@ -575,7 +577,8 @@ export async function aggregateCategorySummaryDb(
   pool: Pool,
   siteId: string,
   sinceIso: string,
-  bucketSec = 3600
+  bucketSec = 3600,
+  untilIso?: string
 ): Promise<{
   rows: Array<{
     category: string;
@@ -601,7 +604,7 @@ export async function aggregateCategorySummaryDb(
                 COALESCE(payload_json#>>'{meta,status}', '') ~ '^5' AS is_5xx,
                 COALESCE(NULLIF(payload_json->>'bytesSent', '')::numeric, 0) + COALESCE(NULLIF(payload_json->>'bytesRcvd', '')::numeric, 0) AS b_total
            FROM syslogs
-          WHERE site_id = $1 AND event_at >= $2 AND action <> 'system'
+          WHERE site_id = $1 AND event_at >= $2${untilSql(untilIso)} AND action <> 'system'
             AND payload_json->>'categoryName' IN ('Application Load Balancer', 'VPC Flow Logs', 'AWS WAF')
        )
        SELECT
@@ -712,4 +715,11 @@ export async function aggregatePortsDb(
   } finally {
     client.release();
   }
+}
+
+/** Limite superior opcional do período, sempre normalizado para ISO (não aceita texto livre no SQL). */
+function untilSql(untilIso?: string): string {
+  if (!untilIso) return '';
+  const ms = Date.parse(untilIso);
+  return Number.isFinite(ms) ? ` AND event_at <= '${new Date(ms).toISOString()}'` : '';
 }
