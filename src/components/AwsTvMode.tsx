@@ -44,12 +44,13 @@ interface ShellProps {
   note?: string;
   error: string | null;
   minutes: number;
+  loading?: boolean;
   onMinutes: (m: number) => void;
   onClose: () => void;
   children: React.ReactNode;
 }
 
-function TvShell({ title, generatedAt, note, error, minutes, onMinutes, onClose, children }: ShellProps) {
+function TvShell({ title, generatedAt, note, error, minutes, loading, onMinutes, onClose, children }: ShellProps) {
   const root = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -97,7 +98,7 @@ function TvShell({ title, generatedAt, note, error, minutes, onMinutes, onClose,
           </p>
         </div>
         <div className="ml-auto flex items-center gap-3">
-          <PeriodSelectorDark minutes={minutes} onChange={onMinutes} />
+          <PeriodSelectorDark minutes={minutes} onChange={onMinutes} loading={loading} />
           <time className="text-3xl font-mono font-semibold tabular-nums text-[var(--fw-heading)]">{new Date(now).toLocaleTimeString('pt-BR')}</time>
           <button type="button" onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : root.current?.requestFullscreen())?.catch(() => undefined)}
             className="p-2 rounded-md border border-[var(--fw-border)] hover:bg-white/10" aria-label="Alternar tela cheia" title="Tela cheia">
@@ -141,6 +142,7 @@ function TvLayout({ kpis, chartTitle, chart, donutTitle, donut, bottom }: {
 interface TvProps {
   error: string | null;
   minutes: number;
+  loading?: boolean;
   onMinutes: (m: number) => void;
   onClose: () => void;
 }
@@ -261,7 +263,7 @@ export function FlowTvMode({ kind, report, ...props }: TvProps & { kind: FlowKin
 }
 
 /** O seletor padrão usa fundo branco no item ativo; na TV o destaque é laranja. */
-function PeriodSelectorDark(props: { minutes: number; onChange: (m: number) => void }) {
+function PeriodSelectorDark(props: { minutes: number; onChange: (m: number) => void; loading?: boolean }) {
   return (
     <div className="[&_[aria-pressed=true]]:!bg-[#ff9900] [&_[aria-pressed=true]]:!text-[#08111d]">
       <PeriodSelector {...props} />

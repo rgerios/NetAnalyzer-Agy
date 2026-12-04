@@ -199,7 +199,7 @@ export function AwsLogView({ vendor, resource, refreshToken, onDataChanged, onAn
         right={
           tab === 'panel' ? (
             <div className="flex items-center gap-2">
-              <PeriodSelector minutes={minutes} onChange={setMinutes} />
+              <PeriodSelector minutes={minutes} onChange={setMinutes} loading={loading} />
               <button
                   type="button"
                   onClick={() => {
@@ -229,8 +229,8 @@ export function AwsLogView({ vendor, resource, refreshToken, onDataChanged, onAn
         ))}
       </div>
 
-      {tv && resource === 'alb' && <AlbTvMode ins={http} error={error} minutes={minutes} onMinutes={setMinutes} onClose={closeTv} />}
-      {tv && resource !== 'alb' && <FlowTvMode kind={resource} report={facets} error={error} minutes={minutes} onMinutes={setMinutes} onClose={closeTv} />}
+      {tv && resource === 'alb' && <AlbTvMode ins={http} error={error} minutes={minutes} loading={loading} onMinutes={setMinutes} onClose={closeTv} />}
+      {tv && resource !== 'alb' && <FlowTvMode kind={resource} report={facets} error={error} minutes={minutes} loading={loading} onMinutes={setMinutes} onClose={closeTv} />}
 
       {tab === 'events' && (
         <SyslogView

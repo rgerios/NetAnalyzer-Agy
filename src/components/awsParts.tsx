@@ -3,7 +3,8 @@ import type { HttpEndpointRow, HttpInsights } from '../../shared/httpInsights.ts
 import { formatBytes } from '../../shared/destinations.ts';
 import { wellKnownService } from '../../shared/ports.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
-import { useId } from 'react';
+import { useEffect, useId, useState } from 'react';
+import { Check, Clock } from 'lucide-react';
 import { AXIS_TICK, AlbKpis, ChartTip, GRAD, SeriesDefs, StatusDonut, TrafficChart, useIntroAnimation, type TipRow } from './awsCharts.tsx';
 import { ANIM_BAR_MS, ANIM_LINE_MS, BarLineToggle, useBarLineStyle } from './chartKit.tsx';
 
@@ -397,22 +398,49 @@ export function PageHeader({
   );
 }
 
-export function PeriodSelector({ minutes, onChange }: { minutes: number; onChange: (m: number) => void }) {
+export function PeriodSelector({
+  minutes,
+  onChange,
+  loading = false,
+}: {
+  minutes: number;
+  onChange: (m: number) => void;
+  loading?: boolean;
+}) {
+  const [pending, setPending] = useState(minutes);
+  useEffect(() => setPending(minutes), [minutes]);
+  const dirty = pending !== minutes;
   return (
-    <div className="inline-flex p-1 bg-[var(--fw-surface-alt)] rounded-md" role="group" aria-label="Período">
-      {AWS_PERIODS.map((r) => (
+    <div className="inline-flex items-center gap-2">
+      <div className="inline-flex p-1 bg-[var(--fw-surface-alt)] rounded-md" role="group" aria-label="Período">
+        {AWS_PERIODS.map((r) => (
+          <button
+            key={r.minutes}
+            type="button"
+            onClick={() => setPending(r.minutes)}
+            aria-pressed={pending === r.minutes}
+            className={`px-3 py-1.5 text-xs font-medium rounded ${
+              pending === r.minutes ? 'bg-white text-[var(--fw-heading)] shadow-xs' : 'text-[var(--fw-text-body)] hover:text-[var(--fw-heading)]'
+            }`}
+          >
+            {r.label}
+          </button>
+        ))}
+      </div>
+      {dirty && !loading && (
         <button
-          key={r.minutes}
           type="button"
-          onClick={() => onChange(r.minutes)}
-          aria-pressed={minutes === r.minutes}
-          className={`px-3 py-1.5 text-xs font-medium rounded ${
-            minutes === r.minutes ? 'bg-white text-[var(--fw-heading)] shadow-xs' : 'text-[var(--fw-text-body)] hover:text-[var(--fw-heading)]'
-          }`}
+          onClick={() => onChange(pending)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--fw-accent-mid)] text-white hover:opacity-90"
         >
-          {r.label}
+          <Check className="w-3.5 h-3.5" aria-hidden="true" /> Aplicar
         </button>
-      ))}
+      )}
+      {loading && (
+        <span className="inline-flex items-center gap-1.5 text-xs text-[var(--fw-text-muted)]" role="status" aria-live="polite">
+          <Clock className="w-4 h-4 animate-pulse text-[var(--fw-accent-mid)]" aria-hidden="true" /> Carregando…
+        </span>
+      )}
     </div>
   );
 }
