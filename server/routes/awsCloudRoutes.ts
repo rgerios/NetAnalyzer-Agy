@@ -364,6 +364,7 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
     let rows = rowsFromAlbEvents(memoryEvents, bucketSec);
     let dataSource: 'memory' | 'database' = 'memory';
     let truncated = false;
+    let dbFallback = false;
     if (needDb) {
       const agg = await cachedAggregate(`http|${site.id}|${w.key}`, aggTtl(minutes), () =>
         pgStore.aggregateHttpInsights(
@@ -376,6 +377,7 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
       );
       if (agg.timedOut) {
         truncated = true;
+        dbFallback = true;
       } else {
         rows = { groups: agg.groups, clients: agg.clients, extras: agg.extras };
         truncated = agg.capped;
@@ -383,6 +385,7 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
       }
     }
     const insights = buildHttpInsights({ ...rows, minutes, dataSource, truncated });
+    if (dbFallback) insights.dbFallback = true;
     insights.timeline = padTimeline(insights.timeline, minutes, bucketSec, (t) => ({
       t, requests: 0, errors5xx: 0, avgTargetMs: 0, p95Ms: 0, maxMs: 0,
     }), w.nowMs);

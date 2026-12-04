@@ -44,6 +44,8 @@ export interface HttpInsights {
   minutes: number;
   requests: number;
   dataSource: 'memory' | 'database';
+  /** O banco estourou o tempo e o resultado veio só da memória (pode faltar histórico). */
+  dbFallback?: boolean;
   truncated: boolean;
   status: { s2xx: number; s3xx: number; s4xx: number; s5xx: number; other: number; top: Array<{ code: string; count: number }> };
   latency: {
