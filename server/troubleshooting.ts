@@ -3,7 +3,7 @@ import dns from 'node:dns';
 import net from 'node:net';
 import os from 'node:os';
 import tls from 'node:tls';
-import type { PingResult, TcpResult, WhoisContact, WhoisResult } from '../shared/troubleshooting.ts';
+import { DNS_SERVER_PRESETS, type DnsAnswer, type DnsRecordType, type DnsResult, type PingResult, type TcpResult, type WhoisContact, type WhoisResult } from '../shared/troubleshooting.ts';
 import { resolveSafeTestTarget } from './securityGuards.ts';
 
 // ---------------------------------------------------------------------------
@@ -246,4 +246,77 @@ export function reverseDns(ip: string, timeoutMs = 2000): Promise<string | null>
     dns.promises.reverse(ip).then((r) => r[0] ?? null),
     new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs).unref?.()),
   ]).catch(() => null);
+}
+
+// ---------------------------------------------------------------------------
+// DNS (dig / nslookup): consulta registros em um resolvedor escolhido
+// ---------------------------------------------------------------------------
+
+async function resolveOne(r: dns.promises.Resolver, name: string, type: DnsRecordType): Promise<DnsAnswer[]> {
+  const mk = (data: string): DnsAnswer => ({ type, data });
+  switch (type) {
+    case 'A':
+      return (await r.resolve4(name)).map(mk);
+    case 'AAAA':
+      return (await r.resolve6(name)).map(mk);
+    case 'CNAME':
+      return (await r.resolveCname(name)).map(mk);
+    case 'NS':
+      return (await r.resolveNs(name)).map(mk);
+    case 'MX':
+      return (await r.resolveMx(name)).sort((a, b) => a.priority - b.priority).map((m) => mk(`${m.priority} ${m.exchange}`));
+    case 'TXT':
+      return (await r.resolveTxt(name)).map((parts) => mk(parts.join('')));
+    case 'SOA': {
+      const x = await r.resolveSoa(name);
+      return [mk(`${x.nsname} ${x.hostmaster} ${x.serial} ${x.refresh} ${x.retry} ${x.expire} ${x.minttl}`)];
+    }
+    case 'SRV':
+      return (await r.resolveSrv(name)).map((x) => mk(`${x.priority} ${x.weight} ${x.port} ${x.name}`));
+    case 'CAA':
+      return (await r.resolveCaa(name)).map((x) => {
+        const tag = x.issue !== undefined ? 'issue' : x.issuewild !== undefined ? 'issuewild' : x.iodef !== undefined ? 'iodef' : 'tag';
+        return mk(`${x.critical} ${tag} "${x.issue ?? x.issuewild ?? x.iodef ?? ''}"`);
+      });
+  }
+}
+
+export async function dnsLookup(name: string, types: DnsRecordType[], serverKey: string): Promise<DnsResult> {
+  const preset = DNS_SERVER_PRESETS[serverKey] ?? DNS_SERVER_PRESETS.system;
+  const resolver = new dns.promises.Resolver({ timeout: 3000, tries: 1 });
+  if (preset.ip) resolver.setServers([preset.ip]);
+  const server = preset.ip ?? (dns.getServers()[0] ?? 'sistema');
+  const started = performance.now();
+  const answers: DnsAnswer[] = [];
+  let status = 'NODATA';
+  const settled = await Promise.allSettled(types.map((t) => resolveOne(resolver, name, t)));
+  for (const s of settled) {
+    if (s.status === 'fulfilled') {
+      answers.push(...s.value);
+    } else {
+      const code = (s.reason as NodeJS.ErrnoException)?.code ?? '';
+      if (code === 'ENOTFOUND') status = status === 'NODATA' ? 'NXDOMAIN' : status;
+      else if (code === 'ENODATA') status = status === 'NXDOMAIN' ? status : 'NODATA';
+      else if (code === 'ETIMEOUT' || code === 'ECONNREFUSED') status = 'TIMEOUT';
+      else if (code) status = status === 'NODATA' ? code.replace(/^E/, '') : status;
+    }
+  }
+  if (answers.length > 0) status = 'NOERROR';
+  return { query: name, types, server, status, ms: Math.round((performance.now() - started) * 10) / 10, answers };
+}
+
+export async function dnsReverse(ip: string, serverKey: string): Promise<DnsResult> {
+  const preset = DNS_SERVER_PRESETS[serverKey] ?? DNS_SERVER_PRESETS.system;
+  const resolver = new dns.promises.Resolver({ timeout: 3000, tries: 1 });
+  if (preset.ip) resolver.setServers([preset.ip]);
+  const started = performance.now();
+  let answers: DnsAnswer[] = [];
+  let status = 'NOERROR';
+  try {
+    answers = (await resolver.reverse(ip)).map((d) => ({ type: 'PTR', data: d }));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code ?? '';
+    status = code === 'ENOTFOUND' ? 'NXDOMAIN' : code === 'ENODATA' ? 'NODATA' : 'TIMEOUT';
+  }
+  return { query: ip, types: ['PTR'], server: preset.ip ?? (dns.getServers()[0] ?? 'sistema'), status, ms: Math.round((performance.now() - started) * 10) / 10, answers };
 }

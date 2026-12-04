@@ -156,3 +156,31 @@ export interface WhoisResult {
   seenInLogs: WhoisSeenInLogs | null;
   generatedAt: string;
 }
+
+// ---------------------------------------------------------------------------
+// DNS (estilo dig / nslookup)
+// ---------------------------------------------------------------------------
+
+export const DNS_RECORD_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SOA', 'SRV', 'CAA'] as const;
+export type DnsRecordType = (typeof DNS_RECORD_TYPES)[number];
+export const DNS_SERVER_PRESETS: Record<string, { label: string; ip: string | null }> = {
+  system: { label: 'Resolver do servidor', ip: null },
+  cloudflare: { label: 'Cloudflare 1.1.1.1', ip: '1.1.1.1' },
+  google: { label: 'Google 8.8.8.8', ip: '8.8.8.8' },
+  quad9: { label: 'Quad9 9.9.9.9', ip: '9.9.9.9' },
+};
+
+export interface DnsAnswer {
+  type: string;
+  data: string;
+}
+
+export interface DnsResult {
+  query: string;
+  types: string[];
+  server: string;
+  /** NOERROR, NXDOMAIN (nome não existe), NODATA (existe, mas sem esse tipo) ou erro do resolvedor. */
+  status: string;
+  ms: number;
+  answers: DnsAnswer[];
+}

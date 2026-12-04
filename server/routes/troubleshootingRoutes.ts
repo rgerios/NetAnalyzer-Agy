@@ -5,7 +5,9 @@ import { ipScope } from '../../shared/destinations.ts';
 import {
   MAX_HOSTS,
   MAX_TASKS,
+  DNS_RECORD_TYPES,
   buildTasks,
+  type DnsRecordType,
   isValidHostname,
   parseHosts,
   type TestMode,
@@ -15,7 +17,7 @@ import {
 } from '../../shared/troubleshooting.ts';
 import type { createIntel } from '../intel.ts';
 import type { FirewallSiteRecord } from '../types.ts';
-import { lookupRawWhois, lookupRdap, pingHost, reverseDns, testTcp } from '../troubleshooting.ts';
+import { dnsLookup, dnsReverse, lookupRawWhois, lookupRdap, pingHost, reverseDns, testTcp } from '../troubleshooting.ts';
 import type { AsyncRouteWrapper } from './routeHelpers.ts';
 
 export interface TroubleshootingRoutesOptions {
@@ -137,6 +139,31 @@ export function registerTroubleshootingRoutes(opts: TroubleshootingRoutesOptions
       if (!aborted) res.end();
     }
   });
+
+  // DNS (dig / nslookup): resolvedor restrito aos presets para o servidor não virar proxy DNS
+  router.get(
+    '/troubleshooting/dns',
+    asyncRoute(async (req, res) => {
+      const name = String(req.query.q ?? '').trim().replace(/^https?:\/\//i, '').split('/')[0].replace(/\.$/, '');
+      if (!name || name.length > 253 || !isValidHostname(name)) {
+        res.status(400).json({ error: 'Informe um domínio ou IP válido.' });
+        return;
+      }
+      const server = String(req.query.server ?? 'system');
+      const typeRaw = String(req.query.type ?? 'A').toUpperCase();
+      if (net.isIP(name)) {
+        res.json(await dnsReverse(name, server));
+        return;
+      }
+      const types: DnsRecordType[] =
+        typeRaw === 'ALL' ? ['A', 'AAAA', 'CNAME', 'MX', 'NS', 'TXT', 'SOA'] : (DNS_RECORD_TYPES as readonly string[]).includes(typeRaw) ? [typeRaw as DnsRecordType] : [];
+      if (types.length === 0) {
+        res.status(400).json({ error: 'Tipo de registro não suportado.' });
+        return;
+      }
+      res.json(await dnsLookup(name, types, server));
+    })
+  );
 
   // WHOIS / informações de um IP (ou domínio): inteligência local + RDAP + WHOIS + visto nos logs
   router.get(

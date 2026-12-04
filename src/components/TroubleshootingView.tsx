@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Check, Copy, Download, Globe2, Loader2, Network, Play, Search, Square, Wrench } from 'lucide-react';
 import type { FirewallVendor } from '../types.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
@@ -12,6 +12,9 @@ import {
   type TestMode,
   type TestStreamLine,
   type WhoisResult,
+  type DnsResult,
+  DNS_RECORD_TYPES,
+  DNS_SERVER_PRESETS,
 } from '../../shared/troubleshooting.ts';
 import { AXIS_TICK, ChartTip, type TipRow } from './chartKit.tsx';
 
@@ -146,6 +149,10 @@ function PortTester({ vendor }: { vendor: FirewallVendor }) {
       const best = lat.length > 0 ? Math.min(...lat) : rtt;
       point[h] = best;
     }
+    // Erros do ciclo (testes TCP que falharam + pings sem resposta) e latência média entre os hosts
+    point.errors = cycleTcp.filter((r) => !r.open).length + cyclePing.filter((p) => !p.success).length;
+    const bests = uniqueHosts.map((h) => point[h]).filter((v): v is number => typeof v === 'number');
+    point.avg = bests.length ? Math.round((bests.reduce((a, b) => a + b, 0) / bests.length) * 10) / 10 : null;
     setHistory((h) => [...h, point].slice(-60));
     setCycles((c) => c + 1);
   }, [vendor, hosts, ports, mode, timeoutSec, concurrency, checkSsl, uniqueHosts]);
@@ -200,7 +207,11 @@ function PortTester({ vendor }: { vendor: FirewallVendor }) {
     const lat = history.length > 0 ? (history[history.length - 1][h] as number | null) : null;
     return { host: h, color: PALETTE[i % PALETTE.length], up, known, lat, open: hostRows.filter((r) => r.open).length, total: hostRows.length };
   });
-  const tipRows = Object.fromEntries(uniqueHosts.map((h, i) => [h, { name: h, color: PALETTE[i % PALETTE.length], fmt: (v: number) => `${v.toFixed(1)} ms` }]));
+  const tipRows: Record<string, { name: string; color: string; fmt: (v: number) => string }> = {
+    errors: { name: 'Erros', color: '#f43f5e', fmt: (v) => String(v) },
+    avg: { name: 'Latência média', color: '#FF8A63', fmt: (v) => `${v.toFixed(1)} ms` },
+    ...Object.fromEntries(uniqueHosts.map((h, i) => [h, { name: h, color: PALETTE[i % PALETTE.length], fmt: (v: number) => `${v.toFixed(1)} ms` }])),
+  };
 
   const exportCsv = () => {
     const head = ['host', 'ip', 'porta', 'status', 'latencia_ms', 'banner', 'ssl', 'erro'];
@@ -337,15 +348,28 @@ function PortTester({ vendor }: { vendor: FirewallVendor }) {
             {history.length > 1 && (
               <div className="mt-3 h-52">
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={history} margin={{ left: 0, right: 8, top: 8, bottom: 0 }}>
+                  <ComposedChart data={history} margin={{ left: 0, right: 0, top: 8, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="tsErr" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#f43f5e" stopOpacity={0.95} />
+                        <stop offset="100%" stopColor="#f43f5e" stopOpacity={0.18} />
+                      </linearGradient>
+                      <linearGradient id="tsAvg" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#FF8A63" stopOpacity={0.55} />
+                        <stop offset="100%" stopColor="#D4501F" stopOpacity={0.08} />
+                      </linearGradient>
+                    </defs>
                     <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
                     <XAxis dataKey="t" tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={36} />
-                    <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} width={44} unit=" ms" />
+                    <YAxis yAxisId="ms" tick={AXIS_TICK} tickLine={false} axisLine={false} width={44} unit=" ms" />
+                    <YAxis yAxisId="err" orientation="right" allowDecimals={false} tick={{ ...AXIS_TICK, fill: '#f43f5e' }} tickLine={false} axisLine={false} width={28} />
                     <Tooltip content={(p) => <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} rows={tipRows} />} />
+                    <Bar yAxisId="ms" dataKey="avg" fill="url(#tsAvg)" radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={false} />
+                    <Bar yAxisId="err" dataKey="errors" fill="url(#tsErr)" radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={false} />
                     {uniqueHosts.map((h, i) => (
-                      <Line key={h} type="monotone" dataKey={h} stroke={PALETTE[i % PALETTE.length]} strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />
+                      <Line key={h} yAxisId="ms" type="monotone" dataKey={h} stroke={PALETTE[i % PALETTE.length]} strokeWidth={2.4} dot={{ r: 2.5 }} connectNulls={false} isAnimationActive={false} />
                     ))}
-                  </LineChart>
+                  </ComposedChart>
                 </ResponsiveContainer>
               </div>
             )}
@@ -710,8 +734,100 @@ function WhoisPanel({
 // Página
 // ---------------------------------------------------------------------------
 
+function DnsPanel({ vendor }: { vendor: FirewallVendor }) {
+  const [name, setName] = useState('');
+  const [type, setType] = useState('A');
+  const [server, setServer] = useState('system');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<DnsResult | null>(null);
+
+  const run = async () => {
+    const q = name.trim();
+    if (!q) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(vendorApiUrl(vendor, `/troubleshooting/dns?q=${encodeURIComponent(q)}&type=${type}&server=${server}`));
+      const data = (await res.json().catch(() => ({}))) as DnsResult & { error?: string };
+      if (!res.ok) {
+        setResult(null);
+        setError(data.error || `HTTP ${res.status}`);
+      } else setResult(data);
+    } catch {
+      setError('Falha ao consultar o DNS.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const ok = result?.status === 'NOERROR';
+  return (
+    <div className="space-y-4">
+      <section className="glass-card p-4" aria-label="Consulta DNS">
+        <h3 className="eyebrow">dig / nslookup</h3>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run();
+          }}
+          className="mt-2 flex flex-wrap items-center gap-2"
+        >
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Domínio ou IP (ex.: github.com, 8.8.8.8)" aria-label="Domínio ou IP" className={`${inputCls} flex-1 min-w-64 py-2.5 text-sm`} spellCheck={false} />
+          <select value={type} onChange={(e) => setType(e.target.value)} aria-label="Tipo de registro" className={`${inputCls} w-auto py-2.5 text-sm`}>
+            {DNS_RECORD_TYPES.map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+            <option value="ALL">Todos</option>
+          </select>
+          <select value={server} onChange={(e) => setServer(e.target.value)} aria-label="Servidor DNS" className={`${inputCls} w-auto py-2.5 text-sm`}>
+            {Object.entries(DNS_SERVER_PRESETS).map(([k, v]) => (
+              <option key={k} value={k}>{v.label}</option>
+            ))}
+          </select>
+          <button type="submit" disabled={loading || !name.trim()} className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-md bg-[var(--fw-accent-mid)] text-white hover:opacity-90 disabled:opacity-50">
+            {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Search className="w-3.5 h-3.5" aria-hidden="true" />} Consultar
+          </button>
+        </form>
+        <p className="mt-2 text-[11px] text-[var(--fw-text-muted)]">Digite um IP para a consulta reversa (PTR). Compare resolvedores para achar problemas de propagação ou DNS dividido.</p>
+      </section>
+      {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
+      {result && (
+        <section className="glass-card p-4" aria-label="Resultado DNS">
+          <div className="flex flex-wrap gap-2">
+            <span className="chip-pill" style={{ color: ok ? '#34d399' : '#f43f5e' }}>{result.status}</span>
+            <span className="chip-pill">servidor {result.server}</span>
+            <span className="chip-pill tabular-nums">{result.ms} ms</span>
+            <span className="chip-pill">{result.answers.length} registro(s)</span>
+          </div>
+          {result.answers.length > 0 ? (
+            <table className="mt-3 w-full text-xs">
+              <thead>
+                <tr className="text-left text-[var(--fw-text-muted)]">
+                  <th className="py-1 pr-3 w-20">Tipo</th>
+                  <th className="py-1">Valor</th>
+                </tr>
+              </thead>
+              <tbody>
+                {result.answers.map((a, i) => (
+                  <tr key={`${a.type}-${i}`} className="border-t border-[var(--fw-border)]">
+                    <td className="py-1.5 pr-3"><span className="chip-pill">{a.type}</span></td>
+                    <td className="py-1.5 font-mono break-all">{a.data}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p className="mt-3 text-xs text-[var(--fw-text-muted)]">Sem registros para este tipo.</p>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
 export function TroubleshootingView({ vendor, initialWhois, onConsumeInitialWhois, onInvestigate }: Props) {
-  const [tab, setTab] = useState<'whois' | 'ports'>(initialWhois ? 'whois' : 'whois');
+  const [tab, setTab] = useState<'whois' | 'ports' | 'dns'>(initialWhois ? 'whois' : 'whois');
   useEffect(() => {
     if (initialWhois) setTab('whois');
   }, [initialWhois]);
@@ -734,10 +850,15 @@ export function TroubleshootingView({ vendor, initialWhois, onConsumeInitialWhoi
           <button type="button" role="tab" aria-selected={tab === 'ports'} onClick={() => setTab('ports')} className={segment(tab === 'ports')}>
             Portas e ping
           </button>
+          <button type="button" role="tab" aria-selected={tab === 'dns'} onClick={() => setTab('dns')} className={segment(tab === 'dns')}>
+            DNS (dig)
+          </button>
         </div>
       </div>
       {tab === 'whois' ? (
         <WhoisPanel vendor={vendor} initial={initialWhois} onConsumeInitial={onConsumeInitialWhois} onInvestigate={onInvestigate} />
+      ) : tab === 'dns' ? (
+        <DnsPanel vendor={vendor} />
       ) : (
         <PortTester vendor={vendor} />
       )}
