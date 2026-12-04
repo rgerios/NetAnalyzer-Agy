@@ -48,7 +48,7 @@ const when = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—';
 
 function bar(value: number, color: string): string {
-  return `<div class="bar"><i style="width:${Math.max(2, Math.min(100, value)).toFixed(1)}%;background:${color}"></i></div>`;
+  return `<div class="bar"><i style="width:${Math.max(2, Math.min(100, value)).toFixed(1)}%;background:linear-gradient(90deg,color-mix(in srgb,${color} 65%,#fff),${color})"></i></div>`;
 }
 
 /** Gráfico de área duplo (download/upload) em SVG, médias em Mbps por hora. */
@@ -145,12 +145,12 @@ export function renderAccessReportHtml(report: AccessReportData, siteName: strin
 :root{--ink:#14202e;--muted:#6b7686;--line:#e5e9f0;--soft:#f5f7fa;--accent:${accent}}
 *{box-sizing:border-box}body{margin:0;background:#eef1f6;color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 .page{max-width:1040px;margin:24px auto;background:#fff;border-radius:14px;box-shadow:0 8px 30px rgba(20,32,46,.08);overflow:hidden}
-header{padding:28px 36px;background:linear-gradient(135deg,var(--accent),#0f172a);color:#fff}
+header{padding:32px 36px;background:radial-gradient(circle at 10% 0%,rgba(255,255,255,.22),transparent 55%),radial-gradient(circle at 100% 100%,rgba(56,189,248,.30),transparent 50%),linear-gradient(135deg,var(--accent),#0b1220);color:#fff}
 header .brand{font-size:12px;letter-spacing:.08em;text-transform:uppercase;opacity:.85}
 header h1{margin:6px 0 4px;font-size:26px;font-weight:650}header p{margin:0;opacity:.9;font-size:13px}
-main{padding:28px 36px 36px}section{margin-top:30px}h2{font-size:16px;margin:0 0 10px;padding-bottom:6px;border-bottom:2px solid var(--line)}
-.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.kpi{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--soft)}
-.kpi .l{margin:0;font-size:11px;color:var(--muted)}.kpi .v{margin:2px 0;font-size:21px;font-weight:650}.kpi .s{margin:0;font-size:11px;color:var(--muted)}
+main{padding:28px 36px 36px}section{margin-top:30px}h2{font-size:14px;letter-spacing:.08em;text-transform:uppercase;margin:0 0 12px;padding-bottom:8px;border-bottom:2px solid var(--line)}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.kpi{position:relative;overflow:hidden;border:1px solid var(--line);border-radius:14px;padding:14px 16px;background:linear-gradient(160deg,var(--soft),#fff)}.kpi::before{content:'';position:absolute;left:0;top:0;right:0;height:3px;background:linear-gradient(90deg,var(--accent),#38bdf8)}
+.kpi .l{margin:0;font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}.kpi .v{margin:2px 0;font-size:21px;font-weight:650}.kpi .s{margin:0;font-size:11px;color:var(--muted)}
 .alert{margin-top:14px;padding:10px 12px;border:1px solid #fecaca;background:#fef2f2;color:#991b1b;border-radius:8px;font-size:13px}
 table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;color:var(--muted);font-weight:600;padding:6px 8px 6px 0;border-bottom:1px solid var(--line)}
 td{padding:7px 8px 7px 0;border-bottom:1px solid var(--line);vertical-align:top}.r{text-align:right;font-variant-numeric:tabular-nums}.b{font-weight:650}.w{width:130px}
@@ -162,7 +162,7 @@ ul.l{list-style:none;margin:0;padding:0}ul.l li{margin-bottom:10px}.row{display:
 .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px}
 footer{padding:16px 36px 24px;color:var(--muted);font-size:11px;border-top:1px solid var(--line)}
 @media(max-width:760px){.kpis{grid-template-columns:1fr 1fr}.two{grid-template-columns:1fr}main,header{padding-left:18px;padding-right:18px}.page{margin:0;border-radius:0}table{display:block;overflow-x:auto}}
-@media print{body{background:#fff}.page{box-shadow:none;margin:0;border-radius:0}header{-webkit-print-color-adjust:exact;print-color-adjust:exact}section{break-inside:avoid}}
+@media print{.kpi{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{background:#fff}.page{box-shadow:none;margin:0;border-radius:0}header{-webkit-print-color-adjust:exact;print-color-adjust:exact}section{break-inside:avoid}}
 ${BRAND_CSS}.page>.brand-head{margin:0;padding:24px 36px;border-bottom:3px solid var(--accent)}
 </style></head><body><div class="page">
 ${renderBrandHeader(branding, 'Acessos e Consumo')}

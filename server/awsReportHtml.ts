@@ -8,6 +8,7 @@ import type { HttpEndpointRow, HttpInsights } from '../shared/httpInsights.ts';
 import { RISK_STYLE, SECRET_INFO } from '../shared/awsSecrets.ts';
 import { formatBytes } from '../shared/destinations.ts';
 import { BRAND_CSS, brandedTitle, renderBrandHeader } from './reportBranding.ts';
+import { donutPanel, vizGrid, VISUAL_CSS } from './reportVisuals.ts';
 
 export type AwsReportSection = 'alb' | 'albconn' | 'vpcflow' | 'waf';
 
@@ -33,7 +34,7 @@ const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g,
 const nf = (n: number) => n.toLocaleString('pt-BR');
 const fmtMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1).replace('.', ',')} s` : `${ms} ms`);
 const pct = (a: number, b: number) => (b > 0 ? (a / b) * 100 : 0);
-const bar = (p: number, color = 'var(--accent)') => `<div class="bar"><i style="width:${Math.max(1, Math.min(100, p)).toFixed(1)}%;background:${color}"></i></div>`;
+const bar = (p: number, color = 'var(--accent)') => `<div class="bar"><i style="width:${Math.max(1, Math.min(100, p)).toFixed(1)}%;background:linear-gradient(90deg,color-mix(in srgb,${color} 65%,#fff),${color})"></i></div>`;
 
 export function periodLabel(minutes: number): string {
   if (minutes < 60) return `${minutes} minutos`;
@@ -110,6 +111,15 @@ ${kpi('Latência p95', fmtMs(ins.latency.p95Ms), `média ${fmtMs(ins.latency.avg
 ${kpi('WAF', nf(ins.waf.blocked), ins.waf.evaluated > 0 ? `bloqueadas de ${nf(ins.waf.evaluated)}` : 'sem WAF nos logs')}
 ${kpi('Tráfego HTTP', formatBytes(ins.bytes.in + ins.bytes.out), `↑ ${formatBytes(ins.bytes.in)} · ↓ ${formatBytes(ins.bytes.out)}`)}
 </div>
+${vizGrid([
+  donutPanel('Status HTTP', [
+    { label: '2xx', value: ins.status.s2xx, color: '#2dd4bf' },
+    { label: '3xx', value: ins.status.s3xx, color: '#38bdf8' },
+    { label: '4xx', value: ins.status.s4xx, color: '#fbbf24' },
+    { label: '5xx', value: ins.status.s5xx, color: '#f87171' },
+    { label: 'Outros', value: ins.status.other, color: '#94a3b8' },
+  ], nf(ins.requests), 'requisições'),
+])}
 <div class="two">
 <div><h3>Onde o tempo é gasto</h3>
 <div class="stack">${parts.map((p) => `<i style="width:${(p.value / tot) * 100}%;background:${p.color}"></i>`).join('')}</div>
@@ -214,15 +224,15 @@ export function renderAwsReportHtml(
 *{box-sizing:border-box}body{margin:0;background:#eef1f3;color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 .page{max-width:1060px;margin:24px auto;background:#fff;border-radius:12px;box-shadow:0 8px 30px rgba(20,32,46,.08);overflow:hidden}
 .page>.brand-head{margin:0;padding:24px 36px;border-bottom:3px solid #ff9900;--brand-accent:#ff9900}
-.top{padding:26px 36px;background:var(--navy);color:#fff}
+.top{padding:30px 36px;background:radial-gradient(circle at 12% 0%,rgba(56,189,248,.35),transparent 55%),radial-gradient(circle at 95% 100%,rgba(255,153,0,.28),transparent 50%),linear-gradient(135deg,#1b2a3d,#0b1522);color:#fff}
 .top .k{font-size:12px;letter-spacing:.08em;text-transform:uppercase;opacity:.8}
 .top h1{margin:6px 0 4px;font-size:24px;font-weight:650}.top p{margin:0;opacity:.85;font-size:13px}
 main{padding:10px 36px 36px}section{margin-top:28px}
-h2{font-size:17px;margin:0 0 12px;padding-bottom:6px;border-bottom:2px solid #ff9900}
+h2{font-size:15px;letter-spacing:.06em;text-transform:uppercase;margin:0 0 14px;padding-bottom:8px;border-bottom:2px solid #ff9900}
 h3{font-size:13px;margin:18px 0 6px;color:var(--navy)}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
-.kpi{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--soft)}
-.kpi .l{margin:0;font-size:11px;color:var(--muted)}.kpi .v{margin:2px 0 0;font-size:22px;font-weight:700}.kpi .s{margin:2px 0 0;font-size:11px;color:var(--muted)}
+.kpi{position:relative;overflow:hidden;border:1px solid var(--line);border-radius:14px;padding:14px 16px;background:linear-gradient(160deg,var(--soft),#fff)}.kpi::before{content:'';position:absolute;left:0;top:0;right:0;height:3px;background:linear-gradient(90deg,#0972d3,#38bdf8)}.kpi.bad::before{background:linear-gradient(90deg,#d13212,#f97316)}.kpi.warn::before{background:linear-gradient(90deg,#b45309,#fbbf24)}
+.kpi .l{margin:0;font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}.kpi .v{margin:2px 0 0;font-size:22px;font-weight:700}.kpi .s{margin:2px 0 0;font-size:11px;color:var(--muted)}
 .kpi.bad .v{color:#d13212}.kpi.warn .v{color:#b45309}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:22px}.facets{display:grid;grid-template-columns:1fr 1fr;gap:6px 26px}
 table{width:100%;border-collapse:collapse;font-size:12px;margin:6px 0 10px}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
@@ -230,14 +240,15 @@ th{background:var(--soft);color:var(--navy);font-weight:600}.r{text-align:right;
 .mono,.mono-ish{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;word-break:break-all}.sub{color:var(--muted);font-size:11px}
 .muted{color:var(--muted)}.bad{color:#d13212;font-weight:600}.note{margin:4px 0 8px;font-size:11.5px;color:var(--muted)}
 .bl{list-style:none;margin:6px 0 0;padding:0}.bl li{margin:0 0 7px}.row{display:flex;justify-content:space-between;gap:10px;font-size:12.5px}
-.bar{height:6px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:3px}.bar i{display:block;height:100%}
+.bar{height:7px;background:var(--line);border-radius:99px;overflow:hidden;margin-top:3px}.bar i{display:block;height:100%;border-radius:99px}
 .stack{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--line);margin:6px 0 8px}.stack i{display:block}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
 .alertbox{border:1px solid #d13212;border-radius:10px;padding:4px 16px 8px;margin:14px 0;background:#fff8f6}
 footer{padding:14px 36px 22px;color:var(--muted);font-size:11px;border-top:1px solid var(--line)}
+${VISUAL_CSS}
 ${BRAND_CSS}
 @media(max-width:760px){.two,.facets{grid-template-columns:1fr}main,.top,.page>.brand-head{padding-left:18px;padding-right:18px}table{display:block;overflow-x:auto}.page{margin:0;border-radius:0}}
-@media print{body{background:#fff}.page{box-shadow:none;margin:0;border-radius:0}.top{-webkit-print-color-adjust:exact;print-color-adjust:exact}section,.facet,.alertbox,tr{break-inside:avoid}}
+@media print{.kpi,.viz-card{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{background:#fff}.page{box-shadow:none;margin:0;border-radius:0}.top{-webkit-print-color-adjust:exact;print-color-adjust:exact}section,.facet,.alertbox,tr{break-inside:avoid}}
 </style></head><body><div class="page">
 ${renderBrandHeader(branding, defaultTitle, new Date(data.generatedAt))}
 <div class="top"><div class="k">NetAnalyzer · AWS</div><h1>${esc(siteName)}</h1>

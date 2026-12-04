@@ -1,4 +1,5 @@
 import { AwsReportsView } from './AwsReportsView.tsx';
+import { Donut } from './awsCharts.tsx';
 import { ReportBrandingPanel } from './ReportBrandingPanel.tsx';
 import { useEffect, useState } from 'react';
 import { AccessReportView } from './AccessReportView.tsx';
@@ -235,8 +236,8 @@ function AuditReportView({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-4 bg-[var(--fw-bg)] border border-[var(--fw-border)] rounded-md">
-            <p className="text-xs text-[var(--fw-text-muted)]">Syslogs na Janela</p>
+          <div className="glass-card overflow-hidden p-4">
+            <p className="eyebrow">Syslogs na Janela</p>
             <p className="text-2xl font-semibold font-mono tabular-nums text-[var(--fw-heading)] mt-1">
               {overview.totalSyslogs.toLocaleString('pt-BR')}
             </p>
@@ -246,8 +247,8 @@ function AuditReportView({
             </p>
           </div>
 
-          <div className="p-4 bg-[var(--fw-bg)] border border-[var(--fw-border)] rounded-md">
-            <p className="text-xs text-[var(--fw-text-muted)]">Regras para Revisão</p>
+          <div className="glass-card overflow-hidden p-4">
+            <p className="eyebrow">Regras para Revisão</p>
             <p className="text-2xl font-semibold font-mono tabular-nums text-amber-800 mt-1">
               {irregularRulesCount}
               <span className="text-sm font-normal text-[var(--fw-text-subtle)]">
@@ -260,8 +261,8 @@ function AuditReportView({
             </p>
           </div>
 
-          <div className="p-4 bg-[var(--fw-bg)] border border-[var(--fw-border)] rounded-md">
-            <p className="text-xs text-[var(--fw-text-muted)]">
+          <div className="glass-card overflow-hidden p-4">
+            <p className="eyebrow">
               {vendor === 'fortigate' ? 'VIPs / NATs para Revisão' : 'NATs para Revisão'}
             </p>
             <p className="text-2xl font-semibold font-mono tabular-nums text-amber-800 mt-1">
@@ -276,8 +277,8 @@ function AuditReportView({
             </p>
           </div>
 
-          <div className="p-4 bg-[var(--fw-bg)] border border-[var(--fw-border)] rounded-md">
-            <p className="text-xs text-[var(--fw-text-muted)]">Achados Prioritários</p>
+          <div className="glass-card overflow-hidden p-4">
+            <p className="eyebrow">Achados Prioritários</p>
             <p className="text-2xl font-semibold font-mono tabular-nums text-[var(--fw-heading)] mt-1">
               {report.recommendations.length}
             </p>
@@ -287,9 +288,60 @@ function AuditReportView({
           </div>
         </div>
 
+        <section className="space-y-3" aria-label="Panorama visual">
+          <h4 className="eyebrow border-b border-[var(--fw-border-soft)] pb-2">Panorama visual</h4>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {[
+              {
+                title: 'Syslogs na janela',
+                total: overview.totalSyslogs,
+                center: overview.totalSyslogs.toLocaleString('pt-BR'),
+                caption: 'eventos',
+                parts: [
+                  { label: 'Permitidos', color: '#38bdf8', value: overview.syslogBreakdown.allow },
+                  { label: 'Bloqueados', color: '#fbbf24', value: overview.syslogBreakdown.blocked },
+                  { label: 'Sistema e outros', color: '#94a3b8', value: Math.max(0, overview.totalSyslogs - overview.syslogBreakdown.allow - overview.syslogBreakdown.blocked) },
+                ],
+              },
+              {
+                title: 'Saúde das regras',
+                total: overview.rulesSummary.total,
+                center: String(overview.rulesSummary.total),
+                caption: 'regras',
+                parts: [
+                  { label: 'Em uso', color: '#2dd4bf', value: Math.max(0, overview.rulesSummary.total - overview.rulesSummary.unused - overview.rulesSummary.shadowed - overview.rulesSummary.disabled) },
+                  { label: 'Sem uso', color: '#fbbf24', value: overview.rulesSummary.unused },
+                  { label: 'Sombreadas', color: '#a78bfa', value: overview.rulesSummary.shadowed },
+                  { label: 'Desabilitadas', color: '#94a3b8', value: overview.rulesSummary.disabled },
+                ],
+              },
+              {
+                title: 'Achados por severidade',
+                total: report.recommendations.length,
+                center: String(report.recommendations.length),
+                caption: 'achados',
+                parts: [
+                  { label: 'Alta', color: '#f87171', value: report.recommendations.filter((r) => r.severity === 'high').length },
+                  { label: 'Média', color: '#fbbf24', value: report.recommendations.filter((r) => r.severity === 'medium').length },
+                  { label: 'Baixa', color: '#2dd4bf', value: report.recommendations.filter((r) => r.severity !== 'high' && r.severity !== 'medium').length },
+                ],
+              },
+            ].map((d) => (
+              <div key={d.title} className="glass-card overflow-hidden p-4" style={{ ['--glow' as string]: d.parts[0]?.color }}>
+                <p className="eyebrow mb-3">{d.title}</p>
+                {d.total > 0 ? (
+                  <Donut parts={d.parts} total={d.total} center={d.center} caption={d.caption} label={d.title} size={132} />
+                ) : (
+                  <p className="text-xs text-[var(--fw-text-muted)] py-6 text-center">Nada a mostrar na janela.</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+
         {(overview.telemetry?.interfaces?.length > 0 || overview.telemetry?.vpns?.length > 0) && (
           <section className="space-y-3">
-            <h4 className="text-sm font-semibold text-[var(--fw-heading)] border-b border-[var(--fw-border-soft)] pb-2">
+            <h4 className="eyebrow border-b border-[var(--fw-border-soft)] pb-2">
               00. Telemetria de Links, Interfaces e VPNs
             </h4>
             {overview.telemetry.interfaces.length > 0 && (
@@ -340,7 +392,7 @@ function AuditReportView({
         )}
 
         <section className="space-y-3">
-          <h4 className="text-sm font-semibold text-[var(--fw-heading)] border-b border-[var(--fw-border-soft)] pb-2">
+          <h4 className="eyebrow border-b border-[var(--fw-border-soft)] pb-2">
             01. Plano de Ação e Recomendações
           </h4>
           {report.recommendations.length === 0 ? (
@@ -354,15 +406,15 @@ function AuditReportView({
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       {rec.severity === 'high' ? (
-                        <span className="inline-flex items-center gap-1 text-red-700 font-semibold">
+                        <span className="chip-pill !text-red-500 font-semibold">
                           <Ban className="w-3.5 h-3.5" /> Alta
                         </span>
                       ) : rec.severity === 'medium' ? (
-                        <span className="inline-flex items-center gap-1 text-amber-800 font-semibold">
+                        <span className="chip-pill !text-amber-500 font-semibold">
                           <AlertTriangle className="w-3.5 h-3.5" /> Média
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-emerald-800 font-semibold">
+                        <span className="chip-pill !text-emerald-500 font-semibold">
                           <ShieldAlert className="w-3.5 h-3.5" /> Baixa
                         </span>
                       )}
@@ -383,7 +435,7 @@ function AuditReportView({
         </section>
 
         <section className="space-y-3">
-          <h4 className="text-sm font-semibold text-[var(--fw-heading)] border-b border-[var(--fw-border-soft)] pb-2">
+          <h4 className="eyebrow border-b border-[var(--fw-border-soft)] pb-2">
             02. Inventário de Regras de Firewall ({report.rules.length})
           </h4>
           {report.rules.length === 0 ? (
@@ -441,7 +493,7 @@ function AuditReportView({
         </section>
 
         <section className="space-y-3">
-          <h4 className="text-sm font-semibold text-[var(--fw-heading)] border-b border-[var(--fw-border-soft)] pb-2">
+          <h4 className="eyebrow border-b border-[var(--fw-border-soft)] pb-2">
             03. Inventário de {vendor === 'fortigate' ? 'VIPs, IP Pools & NAT' : 'Políticas NAT'} (
             {report.nats.length})
           </h4>

@@ -1,5 +1,6 @@
 import type { ReportBranding } from '../shared/branding.ts';
 import { BRAND_CSS, brandedTitle, renderBrandHeader } from './reportBranding.ts';
+import { donutPanel, vizGrid, VISUAL_CSS } from './reportVisuals.ts';
 import { generateFortiOsCli } from './fortigateParsers.ts';
 import { generateSonicOsCli } from './parsers.ts';
 import type {
@@ -273,7 +274,7 @@ export function renderReportHtml(report: AuditReportData, branding?: ReportBrand
     .map(
       (r) => `
       <tr>
-        <td><strong>${escapeHtml(r.severity.toUpperCase())}</strong></td>
+        <td><span class="pill ${r.severity === 'high' ? 'high' : r.severity === 'medium' ? 'medium' : 'low'}">${escapeHtml(r.severity.toUpperCase())}</span></td>
         <td><strong>${escapeHtml(r.title)}</strong></td>
         <td>${escapeHtml(r.detail)}</td>
         <td class="num">${r.affectedCount}</td>
@@ -419,13 +420,14 @@ export function renderReportHtml(report: AuditReportData, branding?: ReportBrand
   <title>${escapeHtml(brandedTitle(branding, `NetAnalyzer — Relatório ${vendorLabel} — ${ap.model}`))}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: ${theme.bg}; color: ${theme.text}; margin: 0; padding: 32px; line-height: 1.5; }
-    .container { max-width: 1120px; margin: 0 auto; background: #ffffff; border: 1px solid ${theme.border}; border-radius: 10px; padding: 32px; }
+    .container { max-width: 1120px; margin: 0 auto; background: #ffffff; border: 1px solid ${theme.border}; border-radius: 16px; padding: 32px; box-shadow: 0 12px 40px rgba(16,42,67,.10); border-top: 5px solid ${theme.accent}; }
     h1 { font-size: 22px; margin: 0 0 6px; color: ${theme.heading}; }
-    h2 { font-size: 15px; margin: 28px 0 12px; padding-bottom: 6px; border-bottom: 1px solid ${theme.border}; color: ${theme.accent}; }
+    h2 { font-size: 13px; letter-spacing: .1em; text-transform: uppercase; margin: 28px 0 12px; padding-bottom: 6px; border-bottom: 1px solid ${theme.border}; color: ${theme.accent}; }
     .meta { font-size: 12px; color: ${theme.muted}; margin-bottom: 24px; }
     .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 24px; }
-    .kpi { background: ${theme.bg}; border: 1px solid ${theme.border}; border-radius: 8px; padding: 14px; }
-    .kpi-label { font-size: 11px; color: ${theme.muted}; }
+    .kpi { background: linear-gradient(160deg, ${theme.bg}, #ffffff); border: 1px solid ${theme.border}; border-radius: 14px; padding: 14px 16px; position: relative; overflow: hidden; }
+    .kpi::before { content: ''; position: absolute; left: 0; top: 0; right: 0; height: 3px; background: linear-gradient(90deg, ${theme.accent}, #38bdf8); }
+    .kpi-label { font-size: 10.5px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: ${theme.muted}; }
     .kpi-value { font-size: 22px; font-weight: 700; font-family: ui-monospace, monospace; margin-top: 4px; color: ${theme.heading}; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
     th, td { padding: 8px 10px; border-bottom: 1px solid ${theme.rowBorder}; text-align: left; vertical-align: top; }
@@ -433,9 +435,10 @@ export function renderReportHtml(report: AuditReportData, branding?: ReportBrand
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
     .num { font-family: ui-monospace, monospace; text-align: right; }
     pre { background: ${theme.preBg}; color: ${theme.preText}; padding: 16px; border-radius: 8px; font-size: 11px; overflow-x: auto; font-family: ui-monospace, monospace; }
+    ${VISUAL_CSS}
     ${BRAND_CSS}
     .container > .brand-head { --brand-accent: ${theme.accent}; }
-    @media print { body { background: #fff; padding: 0; } .container { border: none; padding: 0; } }
+    @media print { .kpi, .container { -webkit-print-color-adjust: exact; print-color-adjust: exact; } body { background: #fff; padding: 0; } .container { border: none; padding: 0; } }
   </style>
 </head>
 <body>
@@ -458,6 +461,25 @@ export function renderReportHtml(report: AuditReportData, branding?: ReportBrand
       <div class="kpi"><div class="kpi-label">Regras Irregulares</div><div class="kpi-value">${issueRules} / ${overview.rulesSummary.total}</div></div>
       <div class="kpi"><div class="kpi-label">NATs Irregulares</div><div class="kpi-value">${issueNats} / ${overview.natsSummary.total}</div></div>
     </div>
+
+    ${vizGrid([
+      donutPanel('Syslogs na janela', [
+        { label: 'Permitidos', value: overview.syslogBreakdown.allow, color: '#38bdf8' },
+        { label: 'Bloqueados', value: overview.syslogBreakdown.blocked, color: '#fbbf24' },
+        { label: 'Sistema e outros', value: Math.max(0, overview.totalSyslogs - overview.syslogBreakdown.allow - overview.syslogBreakdown.blocked), color: '#94a3b8' },
+      ], overview.totalSyslogs.toLocaleString('pt-BR'), 'eventos'),
+      donutPanel('Saúde das regras', [
+        { label: 'Em uso', value: Math.max(0, overview.rulesSummary.total - overview.rulesSummary.unused - overview.rulesSummary.shadowed - overview.rulesSummary.disabled), color: '#2dd4bf' },
+        { label: 'Sem uso', value: overview.rulesSummary.unused, color: '#fbbf24' },
+        { label: 'Sombreadas', value: overview.rulesSummary.shadowed, color: '#a78bfa' },
+        { label: 'Desabilitadas', value: overview.rulesSummary.disabled, color: '#94a3b8' },
+      ], String(overview.rulesSummary.total), 'regras'),
+      donutPanel('Achados por severidade', [
+        { label: 'Alta', value: report.recommendations.filter((r) => r.severity === 'high').length, color: '#f87171' },
+        { label: 'Média', value: report.recommendations.filter((r) => r.severity === 'medium').length, color: '#fbbf24' },
+        { label: 'Baixa', value: report.recommendations.filter((r) => r.severity !== 'high' && r.severity !== 'medium').length, color: '#2dd4bf' },
+      ], String(report.recommendations.length), 'achados'),
+    ])}
 
     ${
       ifaceRows
