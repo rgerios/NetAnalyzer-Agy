@@ -11,6 +11,7 @@ import { buildS3Client, describeAwsError, getObjectText, listNewObjects, type Aw
 import { parseAwsObject } from './awsParsers.ts';
 import type { FirewallSiteRecord } from './types.ts';
 import type { SyslogEvent } from '../shared/types.ts';
+import { resolveEventTimeMs } from './engineHelpers.ts';
 
 export const DEFAULT_AWS_POLL_SECONDS = 60;
 const MAX_FILES_PER_RUN = 300;
@@ -89,10 +90,14 @@ export function createAwsIngestor(deps: AwsIngestDeps) {
 
   const running = new Set<string>();
 
+  /** No carregamento de histórico, só entra o que é mais antigo que o já gravado (os ids são aleatórios, então reler duplicaria). */
+  const onlyBefore = (events: SyslogEvent[], beforeMs?: number): SyslogEvent[] =>
+    beforeMs === undefined ? events : events.filter((e) => resolveEventTimeMs(e) < beforeMs);
+
   async function syncSource(
     site: FirewallSiteRecord,
     src: AwsSourceConfig,
-    opts: { nowMs?: number; maxFiles?: number; maxMs?: number } = {}
+    opts: { nowMs?: number; maxFiles?: number; maxMs?: number; beforeMs?: number } = {}
   ): Promise<{ files: number; events: number; bytes: number; pending: number }> {
     const lock = `${site.id}:${src.id}`;
     if (running.has(lock)) throw new Error('Esta fonte já está sendo sincronizada.');
@@ -121,7 +126,7 @@ export function createAwsIngestor(deps: AwsIngestDeps) {
     try {
       if (isCw) {
         const logs = (deps.makeLogsClient ?? buildLogsClient)(cfg, src.region || cfg.region);
-        const r = await syncCloudWatch(site, src, logs, opts.nowMs ?? Date.now(), startedMs + budget);
+        const r = await syncCloudWatch(site, src, logs, opts.nowMs ?? Date.now(), startedMs + budget, opts.beforeMs);
         status.filesRead += r.pages;
         status.eventsRead += r.events;
         status.bytesRead += r.bytes;
@@ -182,7 +187,7 @@ export function createAwsIngestor(deps: AwsIngestDeps) {
           deps.log.error(`Arquivo ${obj.key} ignorado (conteúdo inválido)`, err instanceof Error ? err.message : String(err));
         } else {
           bytes += fetched.dl;
-          parsedEvents = fetched.events;
+          parsedEvents = onlyBefore(fetched.events, opts.beforeMs);
         }
         if (parsedEvents.length) {
           parsedEvents.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
@@ -231,7 +236,8 @@ export function createAwsIngestor(deps: AwsIngestDeps) {
     src: AwsSourceConfig,
     logs: CloudWatchLogsClient,
     nowMs: number,
-    deadlineMs: number
+    deadlineMs: number,
+    beforeMs?: number
   ): Promise<{ pages: number; events: number; bytes: number; truncated: boolean }> {
     const status = (src.status ??= emptyStatus());
     const read = await readNewEvents(logs, src, nowMs, { maxEvents: CW_MAX_EVENTS_PER_RUN, deadlineMs });
@@ -240,7 +246,7 @@ export function createAwsIngestor(deps: AwsIngestDeps) {
     if (read.events.length > 0) {
       const text = eventsToText(read.events);
       bytes = Buffer.byteLength(text);
-      const parsed = parseAwsObject(src.type, text, { nowMs: Date.now(), region: src.region, onSkip: deps.recordSkipped }).events.map((e) => ({
+      const parsed = onlyBefore(parseAwsObject(src.type, text, { nowMs: Date.now(), region: src.region, onSkip: deps.recordSkipped }).events, beforeMs).map((e) => ({
         ...e,
         source: 'cloudwatch' as const,
       }));
@@ -277,6 +283,16 @@ export function createAwsIngestor(deps: AwsIngestDeps) {
     }
   }
 
+  /**
+   * Carrega histórico anterior ao que já está gravado, sem mexer no ponto de leitura da fonte: relê as últimas
+   * `hours` horas numa cópia da fonte (sem cursor) e descarta o que não for mais antigo que `beforeMs`.
+   */
+  async function backfill(site: FirewallSiteRecord, src: AwsSourceConfig, hours: number, beforeMs: number): Promise<void> {
+    const copy: AwsSourceConfig = { ...src, cursor: undefined, lookbackHours: Math.min(168, Math.max(1, Math.floor(hours))), status: emptyStatus() };
+    const r = await syncSource(site, copy, { beforeMs, maxFiles: 20_000, maxMs: 15 * 60_000 });
+    deps.log.info(`AWS ${src.name}: histórico carregado, ${r.events} evento(s) anteriores a ${new Date(beforeMs).toISOString()}`);
+  }
+
   /** Fontes que já passaram do intervalo de leitura. */
   function dueSources(site: FirewallSiteRecord, nowMs: number): AwsSourceConfig[] {
     const aws = site.connection.aws;
@@ -299,5 +315,5 @@ export function createAwsIngestor(deps: AwsIngestDeps) {
     );
   }
 
-  return { syncSource, syncSite, runDue, dueSources, isRunning: (siteId: string, srcId: string) => running.has(`${siteId}:${srcId}`) };
+  return { syncSource, backfill, syncSite, runDue, dueSources, isRunning: (siteId: string, srcId: string) => running.has(`${siteId}:${srcId}`) };
 }

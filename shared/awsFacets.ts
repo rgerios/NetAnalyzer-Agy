@@ -40,6 +40,8 @@ export interface FacetReport {
   minutes: number;
   generatedAt: string;
   dataSource: 'memory' | 'database';
+  /** O banco estourou o tempo e o resultado veio só da memória (pode faltar histórico). */
+  dbFallback?: boolean;
   totals: FacetTotals;
   timeline: FacetTimelinePoint[];
   facets: FacetResult[];

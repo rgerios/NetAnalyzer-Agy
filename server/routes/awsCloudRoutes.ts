@@ -250,6 +250,21 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
     return promise;
   }
 
+  /**
+   * A memória guarda só os eventos mais recentes. Vai ao banco sempre que ela não prova cobrir o período:
+   * sem período, cheia, vazia ou com o evento mais antigo (pelo horário do evento) depois do início pedido.
+   */
+  function needsDb(site: FirewallSiteRecord, sinceIso?: string): boolean {
+    if (!usePg) return false;
+    if (!sinceIso || site.syslogs.length === 0 || site.syslogs.length >= memoryWindow) return true;
+    let oldest = Number.POSITIVE_INFINITY;
+    for (const ev of site.syslogs) {
+      const t = resolveEventTimeMs(ev);
+      if (t < oldest) oldest = t;
+    }
+    return oldest > Date.parse(sinceIso);
+  }
+
   /** Janela de consulta: "últimos N minutos" ou um intervalo absoluto escolhido arrastando sobre o gráfico. */
   function windowOf(minutes: number, range?: RadarRange) {
     const eff = range ? Math.max(1, Math.ceil((range.toMs - range.fromMs) / 60_000)) : minutes;
@@ -280,16 +295,11 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
           return t >= Date.parse(sinceIso) && t <= w.untilMs;
         })
       : site.syslogs;
-    const oldestInMemory =
-      site.syslogs.length > 0 ? site.syslogs[site.syslogs.length - 1]?.ingestedAt : null;
-    const needDb =
-      usePg &&
-      (minutes === 0 ||
-        site.syslogs.length >= memoryWindow ||
-        (!!oldestInMemory && !!sinceIso && oldestInMemory > sinceIso));
+    const needDb = needsDb(site, sinceIso);
     const bucketSec = bucketSecondsFor(minutes);
     let result = facetsFromEvents(memoryEvents, kind, bucketSec);
     let dataSource: 'memory' | 'database' = 'memory';
+    let dbFallback = false;
     if (needDb) {
       const specs = FACETS[kind];
       const agg = await cachedAggregate(
@@ -306,6 +316,7 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
             w.untilIso
           )
       );
+      if (agg.timedOut) dbFallback = true;
       if (!agg.timedOut) {
         dataSource = 'database';
         result = {
@@ -329,7 +340,7 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
       for (const it of f.items) it.country = intel.lookup(it.key).country;
     }
     const timeline = padTimeline(result.timeline, minutes, bucketSec, (t) => ({ t, allowed: 0, blocked: 0 }), w.nowMs);
-    return { kind, minutes, generatedAt: new Date().toISOString(), dataSource, ...result, timeline };
+    return { kind, minutes, generatedAt: new Date().toISOString(), dataSource, dbFallback, ...result, timeline };
     });
   }
 
@@ -348,13 +359,7 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
           return t >= Date.parse(sinceIso) && t <= w.untilMs;
         })
       : site.syslogs;
-    const oldestInMemory =
-      site.syslogs.length > 0 ? site.syslogs[site.syslogs.length - 1]?.ingestedAt : null;
-    const needDb =
-      usePg &&
-      (minutes === 0 ||
-        site.syslogs.length >= memoryWindow ||
-        (!!oldestInMemory && !!sinceIso && oldestInMemory > sinceIso));
+    const needDb = needsDb(site, sinceIso);
     const bucketSec = bucketSecondsFor(minutes);
     let rows = rowsFromAlbEvents(memoryEvents, bucketSec);
     let dataSource: 'memory' | 'database' = 'memory';
@@ -448,13 +453,7 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
       const memoryEvents = sinceIso
         ? site.syslogs.filter((ev) => resolveEventTimeMs(ev) >= Date.parse(sinceIso))
         : site.syslogs;
-      const oldestInMemory =
-        site.syslogs.length > 0 ? site.syslogs[site.syslogs.length - 1]?.ingestedAt : null;
-      const needDb =
-        usePg &&
-        (minutes === 0 ||
-          site.syslogs.length >= memoryWindow ||
-          (!!oldestInMemory && !!sinceIso && oldestInMemory > sinceIso));
+      const needDb = needsDb(site, sinceIso);
       const bucketSec = bucketSecondsFor(minutes);
       let rows = summarizeCategories(memoryEvents);
       let timeline = timelineFromEvents(memoryEvents, bucketSec);
@@ -482,6 +481,43 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
     asyncRoute(async (req, res) => {
       const site = siteFor(req);
       res.json(await computeHttpInsights(site, radarMinutes(req), radarRange(req)));
+    })
+  );
+
+  // Carrega histórico anterior ao que já está gravado (em segundo plano), sem duplicar nem mexer no cursor
+  router.post(
+    '/cloud/backfill',
+    asyncRoute(async (req, res) => {
+      const site = siteFor(req);
+      const src = site.connection.aws?.sources.find((s) => s.id === req.body?.sourceId);
+      const hours = Number(req.body?.hours);
+      if (!src) {
+        res.status(404).json({ error: 'Fonte não encontrada.' });
+        return;
+      }
+      if (!Number.isFinite(hours) || hours < 1 || hours > 168) {
+        res.status(400).json({ error: 'Informe de 1 a 168 horas.' });
+        return;
+      }
+      if (awsIngestor.isRunning(site.id, src.id)) {
+        res.status(409).json({ error: 'Esta fonte já está sendo lida.' });
+        return;
+      }
+      const category = KIND_CATEGORY[src.type === 'alb' ? 'alb' : src.type];
+      let oldest = Number.POSITIVE_INFINITY;
+      for (const ev of site.syslogs) {
+        if (ev.categoryName === category && ev.action !== 'system') oldest = Math.min(oldest, resolveEventTimeMs(ev));
+      }
+      if (usePg) {
+        const dbOldest = await pgStore.oldestEventAt(site.id, category);
+        if (dbOldest) oldest = Math.min(oldest, Date.parse(dbOldest));
+      }
+      if (!Number.isFinite(oldest)) {
+        res.status(400).json({ error: 'Ainda não há eventos gravados desta fonte. Use "Ler agora" primeiro (a Carga inicial define o quanto vem).' });
+        return;
+      }
+      void awsIngestor.backfill(site, src, hours, oldest).catch(() => undefined);
+      res.status(202).json({ ok: true, before: new Date(oldest).toISOString() });
     })
   );
 

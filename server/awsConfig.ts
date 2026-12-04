@@ -62,7 +62,7 @@ function normStatus(raw: unknown): AwsSourceStatus {
 export function normalizeSource(raw: Partial<AwsSourceConfig> & { id?: string }, fallbackRegion: string, prev?: AwsSourceConfig): AwsSourceConfig {
   const type: AwsSourceType = TYPES.includes(raw.type as AwsSourceType) ? (raw.type as AwsSourceType) : prev?.type ?? 'vpcflow';
   const region = str(raw.region, 30) || prev?.region || fallbackRegion;
-  const lookback = Number(raw.lookbackHours ?? prev?.lookbackHours ?? 6);
+  const lookback = Number(raw.lookbackHours ?? prev?.lookbackHours ?? 24);
   const kind = raw.kind === 'cloudwatch' || (raw.kind === undefined && prev?.kind === 'cloudwatch') ? 'cloudwatch' : 's3';
   const isCw = kind === 'cloudwatch';
   const bucket = isCw ? '' : str(raw.bucket, 63).replace(/^s3:\/\//i, '').split('/')[0];
@@ -78,7 +78,7 @@ export function normalizeSource(raw: Partial<AwsSourceConfig> & { id?: string },
     prefix: isCw ? '' : normalizePrefix(str(raw.prefix, 400)),
     region: REGION_RE.test(region) ? region : fallbackRegion,
     dateLayout: isCw ? false : raw.dateLayout === undefined ? (prev?.dateLayout ?? true) : Boolean(raw.dateLayout),
-    lookbackHours: Number.isFinite(lookback) ? Math.min(168, Math.max(1, Math.floor(lookback))) : 6,
+    lookbackHours: Number.isFinite(lookback) ? Math.min(168, Math.max(1, Math.floor(lookback))) : 24,
     cursor: prev?.cursor,
     status: prev?.status ?? emptyStatus(),
   };

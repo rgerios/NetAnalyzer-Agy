@@ -274,6 +274,12 @@ export function AwsLogView({ vendor, resource, refreshToken, onDataChanged, onAn
             </p>
           )}
 
+          {(facets?.dbFallback || http?.truncated) && (
+            <p role="alert" className="text-[11px] rounded-md px-3 py-2 bg-amber-500/10 text-amber-600 border border-amber-500/30">
+              O banco demorou demais para responder, então este painel mostra só o que está na memória e pode faltar histórico. Tente um período menor ou aumente PG_PARALLEL_WORKERS/recursos do banco.
+            </p>
+          )}
+
           {resource === 'alb' && http && http.requests > 0 && <HttpInsightsSection ins={http} onSelectRange={pickRange} />}
           {resource === 'alb' && conn && connEvents > 0 && <ConnectionSection report={conn} />}
           {resource === 'alb' && !loading && !error && connEvents === 0 && http && http.requests > 0 && (

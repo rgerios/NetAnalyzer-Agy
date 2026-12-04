@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   Cloud,
   Copy,
   Loader2,
@@ -83,7 +84,7 @@ function emptySource(region: string): AwsSourceConfig {
     prefix: '',
     region,
     dateLayout: true,
-    lookbackHours: 6,
+    lookbackHours: 24,
     logGroup: '',
     streamPrefix: '',
   };
@@ -290,6 +291,22 @@ export function AwsConnectView({ vendor, onDataChanged }: AwsConnectViewProps) {
     }
   };
 
+  const backfillSource = async (src: AwsSourceConfig) => {
+    const raw = window.prompt('Carregar histórico anterior ao que já está gravado: quantas horas para trás (1 a 168)?', '72');
+    if (!raw) return;
+    setError(null);
+    try {
+      await api<{ ok: boolean }>(vendorApiUrl(vendor, '/cloud/backfill'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceId: src.id, hours: Number(raw) }),
+      });
+      setNotice('Carregando histórico em segundo plano. Os gráficos passam a mostrar o período mais antigo conforme os arquivos são lidos.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha ao carregar o histórico.');
+    }
+  };
+
   const policy = useMemo(() => {
     const sources = config?.sources ?? [];
     const buckets = [...new Set(sources.filter((s) => !isCw(s)).map((s) => s.bucket).filter(Boolean))];
@@ -454,6 +471,9 @@ export function AwsConnectView({ vendor, onDataChanged }: AwsConnectViewProps) {
                     <button type="button" onClick={() => void syncNow(s.id)} disabled={!!running} className={btnCls} title="Lê os arquivos novos agora">
                       <RefreshCw className={`w-3.5 h-3.5 ${running ? 'animate-spin' : ''}`} /> Ler agora
                     </button>
+                    <button type="button" onClick={() => void backfillSource(s)} disabled={!!running} className={btnCls} title="Lê arquivos mais antigos e grava só o que ainda não existe">
+                      <Clock className="w-3.5 h-3.5" /> Histórico
+                    </button>
                     <button type="button" onClick={() => void testSource(s)} disabled={testing === s.id} className={btnCls} title="Valida acesso e formato">
                       {testing === s.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FlaskConical className="w-3.5 h-3.5" />} Testar
                     </button>
@@ -604,7 +624,7 @@ export function AwsConnectView({ vendor, onDataChanged }: AwsConnectViewProps) {
                   min={1}
                   max={168}
                   value={editing.lookbackHours}
-                  onChange={(e) => setEditing({ ...editing, lookbackHours: Number(e.target.value) || 6 })}
+                  onChange={(e) => setEditing({ ...editing, lookbackHours: Number(e.target.value) || 24 })}
                   className={inputCls}
                 />
               </label>

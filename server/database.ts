@@ -1338,6 +1338,15 @@ export class PostgresStore {
     return aggregateCategorySummaryDb(this.getPool(), siteId, sinceIso, bucketSec, untilIso);
   }
 
+  /** Horário do evento mais antigo gravado de uma categoria (null se não há nenhum). */
+  async oldestEventAt(siteId: string, category: string): Promise<string | null> {
+    const r = await this.getPool().query<{ t: Date | null }>(
+      `SELECT min(event_at) AS t FROM syslogs WHERE site_id = $1 AND payload_json->>'categoryName' = $2 AND action <> 'system'`,
+      [siteId, category]
+    );
+    return r.rows[0]?.t ? new Date(r.rows[0].t).toISOString() : null;
+  }
+
   /** Ranking das portas de destino mais acessadas, agregado no banco. */
   async aggregatePorts(siteId: string, sinceIso: string, limit = 25) {
     return aggregatePortsDb(this.getPool(), siteId, sinceIso, limit);
