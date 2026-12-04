@@ -159,7 +159,7 @@ function ConnRow({ ev }: { ev: SyslogEvent }) {
 }
 
 /** Conexões recentes de um único IP de destino. */
-function IpConnections({ vendor, ip, minutes, blockedOnly, onInvestigate }: { vendor: FirewallVendor; ip: string; minutes: number; blockedOnly: boolean; onInvestigate: (q: string) => void }) {
+function IpConnections({ vendor, ip, minutes, blockedOnly, onInvestigate, onWhois }: { vendor: FirewallVendor; ip: string; minutes: number; blockedOnly: boolean; onInvestigate: (q: string) => void; onWhois?: (ip: string) => void }) {
   const [events, setEvents] = useState<SyslogEvent[] | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -188,6 +188,11 @@ function IpConnections({ vendor, ip, minutes, blockedOnly, onInvestigate }: { ve
       <button type="button" onClick={() => onInvestigate(ip)} className="mt-1.5 text-[11px] font-semibold text-[var(--fw-accent-mid)] hover:underline">
         Abrir todas nos Logs
       </button>
+      {onWhois && (
+        <button type="button" onClick={() => onWhois(ip)} className="ml-3 mt-1.5 text-[11px] font-semibold text-[var(--fw-accent-mid)] hover:underline">
+          Quem é este IP (WHOIS)
+        </button>
+      )}
     </div>
   );
 }
@@ -227,6 +232,7 @@ export function CountryDrawer({
   trend,
   onClose,
   onInvestigate,
+  onWhois,
 }: {
   vendor: FirewallVendor;
   code: string;
@@ -234,6 +240,7 @@ export function CountryDrawer({
   trend: number[] | undefined;
   onClose: () => void;
   onInvestigate: (query: string) => void;
+  onWhois?: (ip: string) => void;
 }) {
   const [view, setView] = useState<ConnView>('overview');
   const [openIp, setOpenIp] = useState<string | null>(null);
@@ -332,7 +339,7 @@ export function CountryDrawer({
                     </span>
                   </button>
                   {ip.asnOrg && <p className="text-[10px] text-[var(--fw-text-subtle)] truncate">{ip.asnOrg} (AS{ip.asn})</p>}
-                  {openIp === ip.ip && <IpConnections vendor={vendor} ip={ip.ip} minutes={report.minutes} blockedOnly={false} onInvestigate={onInvestigate} />}
+                  {openIp === ip.ip && <IpConnections vendor={vendor} ip={ip.ip} minutes={report.minutes} blockedOnly={false} onInvestigate={onInvestigate} onWhois={onWhois} />}
                 </li>
               ))}
             {ips.length === 0 && <li className="text-[var(--fw-text-muted)]">Sem IPs detalhados para este país no período.</li>}

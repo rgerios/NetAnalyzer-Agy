@@ -102,6 +102,7 @@ export function TopBar({
     syslogs: 'Análise de Syslogs',
     destinations: 'Radar de Destinos',
     behavior: 'Behavior: Mapa de Tráfego e Reputação',
+    troubleshooting: 'Troubleshooting: WHOIS, Portas e Ping',
     pcap: 'Análise de PCAP (Wireshark/tcpdump)',
     alb: 'ALB: Application Load Balancer',
     vpcflow: 'VPC Flow Logs',

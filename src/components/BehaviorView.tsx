@@ -16,6 +16,7 @@ interface BehaviorViewProps {
   vendor: FirewallVendor;
   refreshToken: number;
   onInvestigate: (query: string) => void;
+  onWhois?: (ip: string) => void;
 }
 
 const RANGES: Array<{ label: string; minutes: number }> = [
@@ -66,7 +67,7 @@ function Sparkline({ values, color }: { values: number[]; color: string }) {
   );
 }
 
-export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorViewProps) {
+export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois }: BehaviorViewProps) {
   const [minutes, setMinutes] = useState(15);
   const [mode, setMode] = useState<MapMode>('realtime');
   // 2D (mapa plano) ou 3D (globo giratório); a escolha fica salva neste navegador
@@ -445,7 +446,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
               {!tv && mapEl}
               {tv && <div className="h-80 grid place-items-center text-xs text-[var(--fw-text-muted)]">O mapa está em Modo TV.</div>}
               {!tv && selected && report && (
-                <CountryDrawer vendor={vendor} code={selected} report={report} trend={trend.get(selected)} onClose={() => setSelected(null)} onInvestigate={onInvestigate} />
+                <CountryDrawer vendor={vendor} code={selected} report={report} trend={trend.get(selected)} onClose={() => setSelected(null)} onInvestigate={onInvestigate} onWhois={onWhois} />
               )}
             </div>
           )}

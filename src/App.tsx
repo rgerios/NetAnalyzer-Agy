@@ -21,6 +21,9 @@ const ConnectLinuxView = lazy(() =>
 const BehaviorView = lazy(() =>
   import('./components/BehaviorView.tsx').then((m) => ({ default: m.BehaviorView }))
 );
+const TroubleshootingView = lazy(() =>
+  import('./components/TroubleshootingView.tsx').then((m) => ({ default: m.TroubleshootingView }))
+);
 const DestinationsView = lazy(() =>
   import('./components/DestinationsView.tsx').then((m) => ({ default: m.DestinationsView }))
 );
@@ -112,6 +115,12 @@ function AppShell() {
   const [refreshToken, setRefreshToken] = useState(0);
   const [pendingAiPrompt, setPendingAiPrompt] = useState<string | null>(null);
   const [pendingSyslogQuery, setPendingSyslogQuery] = useState<string | null>(null);
+  const [pendingWhois, setPendingWhois] = useState<string | null>(null);
+  const consumePendingWhois = useCallback(() => setPendingWhois(null), []);
+  const handleWhois = (ip: string) => {
+    setPendingWhois(ip);
+    setActiveSection('troubleshooting');
+  };
   const [openAlertConfigSignal, setOpenAlertConfigSignal] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -446,6 +455,17 @@ function AppShell() {
                 <BehaviorView
                   vendor={activeVendor}
                   refreshToken={refreshToken}
+                  onInvestigate={handleInvestigateSyslog}
+                  onWhois={handleWhois}
+                />
+              )}
+
+              {activeSection === 'troubleshooting' && (
+                <TroubleshootingView
+                  key={activeVendor}
+                  vendor={activeVendor}
+                  initialWhois={pendingWhois ?? undefined}
+                  onConsumeInitialWhois={consumePendingWhois}
                   onInvestigate={handleInvestigateSyslog}
                 />
               )}

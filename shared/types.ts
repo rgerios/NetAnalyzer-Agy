@@ -13,6 +13,7 @@ export type ActiveSection =
   | 'nats'
   | 'reports'
   | 'ai'
+  | 'troubleshooting'
   | 'connect';
 
 export type SyslogSeverity =

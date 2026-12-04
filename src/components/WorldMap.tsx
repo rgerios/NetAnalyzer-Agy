@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BehaviorCountry, BehaviorFlow } from '../types.ts';
-import { heatHue } from '../utils/heat.ts';
 import { MiniTrend } from './BehaviorExtras.tsx';
 import { MAP_H, MAP_W, countryName, flagEmoji, getWorldGeo } from '../utils/worldGeo.ts';
 
@@ -31,12 +30,38 @@ interface WorldMapProps {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MAX_ARCS = 14;
-const MAX_LIVE_PARTICLES = 260;
+const MAX_LIVE_PARTICLES = 180;
 const reducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 const fmt = (n: number) => n.toLocaleString('pt-BR');
 const heatT = (conn: number, max: number) => (max > 0 ? Math.log1p(conn) / Math.log1p(max) : 0);
+
+/** Cores com significado: ciano = liberada, âmbar = bloqueada, vermelho-rosa = ameaça. */
+const COLOR = { ok: '#22d3ee', blocked: '#fbbf24', threat: '#f43f5e' } as const;
+const LAND = '#15253a';
+const LAND_STROKE = '#2a3f58';
+
+/** Calor do volume: azul-marinho → azul → ciano → quase branco. */
+const HEAT_STOPS: Array<[number, [number, number, number]]> = [
+  [0, [30, 58, 95]],
+  [0.4, [37, 99, 235]],
+  [0.75, [34, 211, 238]],
+  [1, [224, 242, 254]],
+];
+function heatColor(t: number): string {
+  const x = Math.max(0, Math.min(1, t));
+  for (let i = 1; i < HEAT_STOPS.length; i += 1) {
+    const [p1, c1] = HEAT_STOPS[i];
+    if (x <= p1) {
+      const [p0, c0] = HEAT_STOPS[i - 1];
+      const k = (x - p0) / (p1 - p0 || 1);
+      return `rgb(${c0.map((v, j) => Math.round(v + (c1[j] - v) * k)).join(',')})`;
+    }
+  }
+  return `rgb(${HEAT_STOPS[HEAT_STOPS.length - 1][1].join(',')})`;
+}
+const HEAT_CSS = `linear-gradient(90deg, ${HEAT_STOPS.map(([p, c]) => `rgb(${c.join(',')}) ${p * 100}%`).join(', ')})`;
 
 interface Pending {
   at: number;
@@ -48,6 +73,7 @@ interface Pending {
 interface Live {
   el: SVGCircleElement;
   ring: SVGCircleElement | null;
+  tail: SVGCircleElement[];
   path: SVGPathElement;
   start: number;
   dur: number;
@@ -69,6 +95,7 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
   const lastBatch = useRef<number>(-1);
 
   const byCode = useMemo(() => new Map(countries.map((c) => [c.code, c])), [countries]);
+  const dByCode = useMemo(() => new Map(geo.countries.map((c) => [c.code, c.d])), [geo]);
   const max = countries.reduce((m, c) => Math.max(m, c.connections), 0);
 
   const origin = geo.byCode.get(originCode);
@@ -95,8 +122,8 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
         const cy = (y1 + y2) / 2 - Math.min(180, dist * 0.32);
         const c = byCode.get(code);
         const share = c && topMax > 0 ? c.connections / topMax : 0.05;
-        const color = c && c.threatIps > 0 ? '#ef4444' : c && c.connections > 0 && c.blocked / c.connections > 0.3 ? '#f59e0b' : '#38bdf8';
-        return { code, d: `M${x1.toFixed(1)} ${y1.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`, color, width: 0.6 + share * 2.2 };
+        const color = c && c.threatIps > 0 ? COLOR.threat : c && c.connections > 0 && c.blocked / c.connections > 0.3 ? COLOR.blocked : COLOR.ok;
+        return { code, x1, y1, x2, y2, d: `M${x1.toFixed(1)} ${y1.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`, color, width: 0.6 + share * 2.2 };
       })
       .filter((a): a is NonNullable<typeof a> => a !== null);
   }, [arcCodes, byCode, countries, geo, originCode, originXY]);
@@ -148,9 +175,13 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
         const path = arcEls.current.get(p.code);
         if (!path || live.current.length >= MAX_LIVE_PARTICLES) continue;
         const len = path.getTotalLength();
-        const color = p.threat ? '#f43f5e' : p.blocked ? '#f59e0b' : '#38bdf8';
+        const color = p.threat ? COLOR.threat : p.blocked ? COLOR.blocked : COLOR.ok;
+        const head = p.threat ? 3.6 : p.blocked ? 2.6 : 2.2;
+        // cauda: três pontos que ficam para trás e se apagam
+        const tail = [0.78, 0.58, 0.38].map((k, i) => circle(head * k, color, 0.5 - i * 0.14));
         live.current.push({
-          el: circle(p.threat ? 3.6 : p.blocked ? 2.6 : 2.2, color),
+          tail,
+          el: circle(head, color),
           ring: null,
           path,
           start: t,
@@ -171,21 +202,28 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
         const pt = l.path.getPointAtLength(l.len * pos);
         l.el.setAttribute('cx', pt.x.toFixed(1));
         l.el.setAttribute('cy', pt.y.toFixed(1));
+        l.tail.forEach((tc, i) => {
+          const tp = l.path.getPointAtLength(l.len * Math.max(0, pos - (i + 1) * 0.022));
+          tc.setAttribute('cx', tp.x.toFixed(1));
+          tc.setAttribute('cy', tp.y.toFixed(1));
+          if (p >= stopAt) tc.setAttribute('opacity', '0');
+        });
         if (p >= stopAt) {
           if (!l.ring) {
             l.ring = circle(2, 'none');
-            l.ring.setAttribute('stroke', l.blocked ? '#f59e0b' : l.threat ? '#f43f5e' : '#38bdf8');
+            l.ring.setAttribute('stroke', l.blocked ? COLOR.blocked : l.threat ? COLOR.threat : COLOR.ok);
             l.ring.setAttribute('stroke-width', '1.4');
             l.ring.setAttribute('cx', pt.x.toFixed(1));
             l.ring.setAttribute('cy', pt.y.toFixed(1));
             l.el.setAttribute('opacity', l.blocked ? '0' : '0.9');
           }
           const q = Math.min(1, (p - stopAt) / 0.35);
-          l.ring.setAttribute('r', String(2 + q * (l.threat ? 14 : 9)));
+          l.ring.setAttribute('r', String(2 + q * (l.threat ? 18 : 12)));
           l.ring.setAttribute('opacity', String(1 - q));
           if (q >= 1) {
             l.el.remove();
             l.ring.remove();
+            l.tail.forEach((tc) => tc.remove());
             continue;
           }
         }
@@ -205,12 +243,12 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
   const hovered = hover ? byCode.get(hover.code) : null;
 
   return (
-    <div className="relative rounded-md bg-[var(--fw-surface-soft)] overflow-hidden">
+    <div className="relative overflow-hidden rounded-md border border-white/5" style={{ background: 'radial-gradient(120% 90% at 50% 40%, #0f1d33 0%, #091322 70%, #060d18 100%)' }}>
       <svg viewBox={`0 0 ${MAP_W} ${MAP_H}`} className="w-full h-auto block" role="img" aria-label="Mapa mundi de tráfego por país">
         <defs>
           <radialGradient id="bhv-ocean" cx="50%" cy="45%" r="70%">
-            <stop offset="0%" stopColor="rgba(56,189,248,0.10)" />
-            <stop offset="100%" stopColor="rgba(56,189,248,0.02)" />
+            <stop offset="0%" stopColor="rgba(34,211,238,0.10)" />
+            <stop offset="100%" stopColor="rgba(34,211,238,0)" />
           </radialGradient>
           <filter id="bhv-glow" x="-50%" y="-50%" width="200%" height="200%">
             <feGaussianBlur stdDeviation="2" result="b" />
@@ -219,36 +257,38 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
               <feMergeNode in="SourceGraphic" />
             </feMerge>
           </filter>
+          {arcs.map((a) => (
+            <linearGradient key={a.code} id={`bhv-arc-${a.code}`} gradientUnits="userSpaceOnUse" x1={a.x1} y1={a.y1} x2={a.x2} y2={a.y2}>
+              <stop offset="0%" stopColor={a.color} stopOpacity={0.1} />
+              <stop offset="100%" stopColor={a.color} stopOpacity={0.85} />
+            </linearGradient>
+          ))}
         </defs>
-        <path d={geo.sphere} fill="url(#bhv-ocean)" stroke="var(--fw-border)" strokeWidth={0.6} />
+        <path d={geo.sphere} fill="url(#bhv-ocean)" stroke="#1e3350" strokeWidth={0.8} />
 
         <g>
           {geo.countries.map((c) => {
             const data = byCode.get(c.code);
             const t = data ? heatT(data.connections, max) : 0;
             const isSel = selected === c.code;
-            let fill = 'var(--fw-surface-alt)';
+            let fill = LAND;
             let fillOpacity = 1;
             if (data) {
-              if (mode === 'static') {
-                fill = `hsl(${heatHue(t)} 85% 52%)`;
-                fillOpacity = 0.35 + t * 0.6;
-              } else {
-                fill = '#38bdf8';
-                fillOpacity = 0.12 + t * 0.42;
-              }
+              fill = heatColor(t);
+              fillOpacity = mode === 'static' ? 0.6 + t * 0.4 : 0.4 + t * 0.55;
             }
             if (threatLayer && data && c.code !== originCode) {
               if (data.threatIps > 0) {
-                fill = '#ef4444';
-                fillOpacity = 0.35 + Math.min(0.55, data.threatIps * 0.12);
+                fill = COLOR.threat;
+                fillOpacity = 0.4 + Math.min(0.5, data.threatIps * 0.12);
               } else {
-                fillOpacity = 0.06;
+                fill = LAND;
+                fillOpacity = 1;
               }
             }
             if (c.code === originCode) {
-              fill = '#2563eb';
-              fillOpacity = 0.55;
+              fill = '#3b82f6';
+              fillOpacity = 0.7;
             }
             return (
               <path
@@ -256,8 +296,8 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
                 d={c.d}
                 fill={fill}
                 fillOpacity={fillOpacity}
-                stroke={isSel ? '#f8fafc' : 'var(--fw-border-strong)'}
-                strokeWidth={isSel ? 1.6 : 0.4}
+                stroke={isSel ? '#f8fafc' : LAND_STROKE}
+                strokeWidth={isSel ? 1.6 : 0.5}
                 className={data ? 'cursor-pointer' : undefined}
                 onPointerMove={(e) => {
                   const box = e.currentTarget.ownerSVGElement?.getBoundingClientRect();
@@ -272,6 +312,21 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
           })}
         </g>
 
+        {/* Brilho nos países de maior volume e halo vivo nos que têm IPs em lista de ameaça */}
+        <g pointerEvents="none">
+          {countries
+            .filter((c) => c.code !== originCode && c.threatIps === 0)
+            .slice(0, 5)
+            .map((c) => (
+              <path key={`g-${c.code}`} d={dByCode.get(c.code)} fill="none" stroke={COLOR.ok} strokeOpacity={0.55} strokeWidth={0.9} filter="url(#bhv-glow)" />
+            ))}
+          {countries
+            .filter((c) => c.code !== originCode && c.threatIps > 0)
+            .map((c) => (
+              <path key={`t-${c.code}`} d={dByCode.get(c.code)} fill={COLOR.threat} fillOpacity={0.12} stroke="#fb7185" strokeWidth={1.3} filter="url(#bhv-glow)" className={still ? undefined : 'bhv-threat-halo'} />
+            ))}
+        </g>
+
         {/* Rotas: espessura = participação no período. Em tempo real, as partículas são conexões reais. */}
         <g pointerEvents="none" filter={mode === 'realtime' ? 'url(#bhv-glow)' : undefined}>
           {arcs.map((a) => (
@@ -283,9 +338,9 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
               }}
               d={a.d}
               fill="none"
-              stroke={a.color}
-              strokeOpacity={mode === 'static' ? 0 : selected && selected !== a.code ? 0.1 : 0.32}
-              strokeWidth={a.width}
+              stroke={`url(#bhv-arc-${a.code})`}
+              strokeOpacity={mode === 'static' ? 0 : selected && selected !== a.code ? 0.15 : 1}
+              strokeWidth={a.width + 0.4}
               strokeLinecap="round"
             />
           ))}
@@ -305,12 +360,12 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
               return (
                 <g key={c.code}>
                   {c.threatIps > 0 && !still && (
-                    <circle cx={x} cy={y} r={r} fill="none" stroke="#ef4444" strokeWidth={1}>
+                    <circle cx={x} cy={y} r={r} fill="none" stroke={COLOR.threat} strokeWidth={1.2}>
                       <animate attributeName="r" values={`${r};${r + 9}`} dur="2.2s" repeatCount="indefinite" />
                       <animate attributeName="opacity" values="0.8;0" dur="2.2s" repeatCount="indefinite" />
                     </circle>
                   )}
-                  <circle cx={x} cy={y} r={r} fill="#ef4444" stroke="#fff" strokeWidth={0.8} opacity={c.threatIps > 0 ? 1 : 0.85} />
+                  <circle cx={x} cy={y} r={r} fill={c.threatIps > 0 ? COLOR.threat : '#e0f2fe'} stroke={c.threatIps > 0 ? '#fff' : COLOR.ok} strokeWidth={c.threatIps > 0 ? 0.9 : 1.2} opacity={0.95} />
                 </g>
               );
             })}
@@ -328,6 +383,27 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
           </g>
         )}
       </svg>
+
+      <div className="pointer-events-none absolute bottom-3 left-3 rounded-lg border border-white/10 bg-[#0a1220]/80 px-3 py-2 text-[10px] text-slate-300 backdrop-blur">
+        <p className="mb-1 font-semibold uppercase tracking-[0.12em] text-slate-400">Volume de conexões</p>
+        <div className="h-2 w-36 rounded-full" style={{ background: HEAT_CSS }} />
+        <div className="mt-0.5 flex justify-between tabular-nums text-slate-400">
+          <span>baixo</span>
+          <span>{fmt(max)}</span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+          {[
+            [COLOR.ok, 'liberada'],
+            [COLOR.blocked, 'bloqueada'],
+            [COLOR.threat, 'ameaça'],
+          ].map(([c, label]) => (
+            <span key={label} className="inline-flex items-center gap-1">
+              <i className="inline-block h-2 w-2 rounded-full" style={{ background: c }} />
+              {label}
+            </span>
+          ))}
+        </div>
+      </div>
 
       {hovered && hover && (
         <div

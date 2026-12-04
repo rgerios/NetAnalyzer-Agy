@@ -67,6 +67,7 @@ import { registerAiAndLogsRoutes } from './routes/aiAndLogsRoutes.ts';
 import { registerAwsCloudRoutes } from './routes/awsCloudRoutes.ts';
 import { registerRadarAndBehaviorRoutes } from './routes/radarAndBehaviorRoutes.ts';
 import { registerReportsRoutes } from './routes/reportsRoutes.ts';
+import { registerTroubleshootingRoutes } from './routes/troubleshootingRoutes.ts';
 import { createAggregateCache } from './routes/routeHelpers.ts';
 import type {
   AiProviderSettings,
@@ -2033,6 +2034,8 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     asyncRoute,
     cachedAggregate,
   });
+
+  registerTroubleshootingRoutes({ router, intel, siteFor, asyncRoute });
 
   // --- Syslogs ---------------------------------------------------------------
 

@@ -38,6 +38,7 @@ const SECTION_LABEL: Record<ActiveSection, string> = {
   destinations: 'Ver destinos',
   behavior: 'Ver mapa',
   pcap: 'Analisar captura',
+  troubleshooting: 'Abrir Troubleshooting',
   alb: 'Ver ALB',
   vpcflow: 'Ver VPC Flow Logs',
   waf: 'Ver WAF',

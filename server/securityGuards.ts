@@ -301,3 +301,33 @@ export async function assertSafeApplianceTarget(target: {
   });
   return bareHost;
 }
+
+/**
+ * Resolve e valida o destino de um teste de conectividade (TCP/ping) disparado pelo usuário: bloqueia loopback,
+ * metadata de nuvem, link-local e serviços internos da stack. IPs privados (RFC1918) continuam permitidos, pois
+ * o objetivo é diagnosticar a rede. Devolve o IP já validado, que deve ser o usado na conexão (evita DNS rebinding).
+ */
+export async function resolveSafeTestTarget(host: string, port: number): Promise<string> {
+  const h = String(host ?? '').trim().replace(/\.$/, '').toLowerCase();
+  const label = 'o teste de conectividade';
+  if (!h) throw new UnsafeOutboundUrlError(`Host ausente em ${label}.`);
+  if (BLOCKED_INTERNAL_HOSTS.has(h) || h.endsWith('.internal')) {
+    throw new UnsafeOutboundUrlError(`Host interno (${h}) bloqueado para ${label}.`);
+  }
+  if (h === 'localhost' || h.endsWith('.localhost')) {
+    throw new UnsafeOutboundUrlError(`Host local (${h}) não permitido para ${label}.`);
+  }
+  let addrs: string[];
+  if (net.isIP(h)) {
+    addrs = [h];
+  } else {
+    try {
+      addrs = (await dns.lookup(h, { all: true, verbatim: true })).map((r) => r.address);
+    } catch {
+      throw new UnsafeOutboundUrlError(`DNS falhou: não foi possível resolver "${h}".`);
+    }
+  }
+  if (addrs.length === 0) throw new UnsafeOutboundUrlError(`Nenhum endereço encontrado para "${h}".`);
+  for (const a of addrs) checkIpSafety(a, port, false, label);
+  return addrs.find((a) => net.isIPv4(a)) ?? addrs[0];
+}

@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   Waves,
   Network,
+  Wrench,
 } from 'lucide-react';
 import type { ActiveSection, AuditOverview, FirewallVendor } from '../types.ts';
 import fortinetLogo from '../assets/images/fortinet-logo.svg';
@@ -103,6 +104,7 @@ export function Sidebar({
     },
     { id: 'pcap', label: 'Análise PCAP', icon: FileSearch },
     { id: 'reports', label: 'Relatórios', icon: FileBarChart2 },
+    { id: 'troubleshooting', label: 'Troubleshooting', icon: Wrench },
     { id: 'ai', label: 'Análise com IA', icon: Bot },
     { id: 'connect', label: 'Localidades & Linux', icon: ServerCog },
   ];

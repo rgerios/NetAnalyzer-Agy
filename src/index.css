@@ -737,3 +737,13 @@ article.bg-white.border.rounded-lg {
     max-width: 100% !important;
   }
 }
+
+/* Halo dos países com IPs em lista de ameaça (mapa 2D do Behavior) */
+@keyframes bhv-threat-pulse {
+  0%, 100% { stroke-opacity: 0.35; fill-opacity: 0.08; }
+  50% { stroke-opacity: 1; fill-opacity: 0.22; }
+}
+.bhv-threat-halo { animation: bhv-threat-pulse 2.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .bhv-threat-halo { animation: none; }
+}
