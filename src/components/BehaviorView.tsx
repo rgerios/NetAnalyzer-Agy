@@ -1,10 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, DatabaseZap, Globe2, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, DatabaseZap, Globe2, History, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
 import type { BehaviorIntelStatus, BehaviorIp, BehaviorReport, FirewallVendor } from '../types.ts';
 import { formatBytes } from '../../shared/destinations.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
 import { WorldMap, type FlowBatch, type MapMode } from './WorldMap.tsx';
+import { BehaviorTv, CountryDrawer, ReplayBar, RiskRing, TvButton, riskScore, trendByCountry, type BehaviorSnapshot } from './BehaviorExtras.tsx';
 import { isPortFilterValid, PortChip, PortFilterInput, PortsRanking } from './PortsPanel.tsx';
 
 const Globe3D = lazy(() =>
@@ -99,6 +100,12 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
   const batchId = useRef(0);
   const [history, setHistory] = useState<Array<{ connections: number; countries: number; blocked: number; threat: number }>>([]);
   const [liveStats, setLiveStats] = useState({ conns: 0, blocked: 0, threat: 0 });
+  // Replay: fotos do relatório guardadas desde que a tela foi aberta (não há série temporal no servidor)
+  const [snaps, setSnaps] = useState<BehaviorSnapshot[]>([]);
+  const [replay, setReplay] = useState<{ index: number; playing: boolean } | null>(null);
+  const [threatLayer, setThreatLayer] = useState(false);
+  const [tv, setTv] = useState(false);
+  const closeTv = useCallback(() => setTv(false), []);
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -203,12 +210,67 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
     setHistory((h) => [...h, { connections: tt.connections, countries: tt.countries, blocked: tt.blocked, threat: tt.threatConnections }].slice(-30));
   }, [report?.generatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!report) return;
+    setSnaps((all) => [...all, { at: report.generatedAt, countries: report.countries, totals: report.totals }].slice(-120));
+  }, [report?.generatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  // trocar período, filtro ou ambiente invalida as fotos anteriores
+  useEffect(() => {
+    setSnaps([]);
+    setReplay(null);
+  }, [vendor, minutes, dstPort]);
+  useEffect(() => {
+    if (!replay?.playing) return;
+    const id = window.setInterval(() => {
+      setReplay((r) => {
+        if (!r) return r;
+        if (r.index + 1 >= snaps.length) return null;
+        return { ...r, index: r.index + 1 };
+      });
+    }, 700);
+    return () => window.clearInterval(id);
+  }, [replay?.playing, snaps.length]);
+
+  const shownCountries = replay && snaps[replay.index] ? snaps[replay.index].countries : report?.countries ?? [];
+  const shownBatch = replay ? null : batch;
+  const trend = useMemo(() => trendByCountry(snaps.slice(-30)), [snaps]);
+
   const maxCountry = report?.countries[0]?.connections ?? 0;
   const t = report?.totals;
   const bases = intel?.ready ?? false;
 
+  const riskColor = riskScore(report).color;
+  const mapEl =
+    dim === '3d' ? (
+      <Suspense fallback={<div className="h-80 grid place-items-center text-xs text-[var(--fw-text-muted)]">Carregando globo 3D…</div>}>
+        <Globe3D
+          countries={shownCountries}
+          originCode={report?.origin.country ?? 'BR'}
+          mode={mode}
+          selected={selected}
+          onSelect={setSelected}
+          batch={shownBatch}
+          replayMs={REALTIME_MS}
+        />
+      </Suspense>
+    ) : (
+      <WorldMap
+        countries={shownCountries}
+        originCode={report?.origin.country ?? 'BR'}
+        mode={mode}
+        selected={selected}
+        onSelect={setSelected}
+        batch={shownBatch}
+        replayMs={REALTIME_MS}
+        trend={trend}
+        totalConnections={report?.totals.connections ?? 0}
+        threatLayer={threatLayer}
+      />
+    );
+
   return (
     <div className="space-y-4">
+      {tv && <BehaviorTv report={report} map={mapEl} onClose={closeTv} />}
       <div className="bg-white border border-[var(--fw-border)] rounded-lg p-3 flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-1 p-1 bg-[var(--fw-surface-alt)] rounded-md" role="group" aria-label="Modo do mapa">
           <button type="button" onClick={() => setMode('realtime')} aria-pressed={mode === 'realtime'} className={segment(mode === 'realtime')}>
@@ -313,7 +375,10 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
         </section>
       )}
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <div className="glass-card overflow-hidden p-3 col-span-2 md:col-span-1 grid place-items-center" style={{ ['--glow' as string]: riskColor }}>
+          <RiskRing report={report} />
+        </div>
         {[
           { label: 'Conexões externas', value: fmt(t?.connections ?? 0), hint: `${fmt(report?.publicIps ?? 0)} IPs públicos`, key: 'connections', color: '#38bdf8' },
           { label: 'Países', value: fmt(t?.countries ?? 0), hint: t?.unknownConnections ? `${fmt(t.unknownConnections)} sem país` : 'todos localizados', key: 'countries', color: '#2dd4bf' },
@@ -336,42 +401,63 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate }: BehaviorVi
               <Globe2 className="w-4 h-4" aria-hidden="true" />
               {mode === 'realtime' ? 'Tráfego em tempo real' : 'Mapa de calor por país'}
             </h2>
-            <p className="text-[11px] text-[var(--fw-text-muted)] tabular-nums">
+            <div className="flex flex-wrap items-center gap-2">
+              {dim === '2d' && (
+                <button
+                  type="button"
+                  onClick={() => setThreatLayer((v) => !v)}
+                  aria-pressed={threatLayer}
+                  title="Destaca só os países com IPs em listas de ameaça"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border ${
+                    threatLayer ? 'border-red-500/60 bg-red-500/15 text-red-500' : 'border-[var(--fw-border-strong)] text-[var(--fw-text-body)] hover:text-[var(--fw-heading)]'
+                  }`}
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" /> Ameaças
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={snaps.length < 3}
+                onClick={() => setReplay(replay ? null : { index: 0, playing: true })}
+                aria-pressed={!!replay}
+                title={snaps.length < 3 ? 'O replay fica disponível após algumas atualizações (cerca de 15 s)' : 'Reproduz o que aconteceu desde que esta tela foi aberta'}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border disabled:opacity-50 ${
+                  replay ? 'border-[var(--fw-accent-mid)] text-[var(--fw-accent-mid)]' : 'border-[var(--fw-border-strong)] text-[var(--fw-text-body)] hover:text-[var(--fw-heading)]'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" aria-hidden="true" /> Replay
+              </button>
+              <TvButton
+                onClick={() => {
+                  setTv(true);
+                  void document.documentElement.requestFullscreen?.()?.catch(() => undefined);
+                }}
+              />
+            </div>
+            <p className="basis-full text-[11px] text-[var(--fw-text-muted)] tabular-nums text-right">
               {report ? `${fmt(report.analyzedEvents)} eventos analisados${report.truncated ? ' (agrupamentos menores omitidos)' : ''}` : ''}
             </p>
           </div>
           {loading && !report ? (
             <div className="h-80 grid place-items-center text-xs text-[var(--fw-text-muted)]">Carregando…</div>
           ) : (
-            dim === '3d' ? (
-              <Suspense
-                fallback={
-                  <div className="h-80 grid place-items-center text-xs text-[var(--fw-text-muted)]">
-                    Carregando globo 3D…
-                  </div>
-                }
-              >
-                <Globe3D
-                  countries={report?.countries ?? []}
-                  originCode={report?.origin.country ?? 'BR'}
-                  mode={mode}
-                  selected={selected}
-                  onSelect={setSelected}
-                  batch={batch}
-                  replayMs={REALTIME_MS}
-                />
-              </Suspense>
-            ) : (
-              <WorldMap
-                countries={report?.countries ?? []}
-                originCode={report?.origin.country ?? 'BR'}
-                mode={mode}
-                selected={selected}
-                onSelect={setSelected}
-                batch={batch}
-                replayMs={REALTIME_MS}
-              />
-            )
+            <div className="relative">
+              {!tv && mapEl}
+              {tv && <div className="h-80 grid place-items-center text-xs text-[var(--fw-text-muted)]">O mapa está em Modo TV.</div>}
+              {!tv && selected && report && (
+                <CountryDrawer code={selected} report={report} trend={trend.get(selected)} onClose={() => setSelected(null)} onInvestigate={onInvestigate} />
+              )}
+            </div>
+          )}
+          {replay && snaps.length > 1 && (
+            <ReplayBar
+              snaps={snaps}
+              index={replay.index}
+              playing={replay.playing}
+              onIndex={(i) => setReplay((r) => (r ? { ...r, index: i } : r))}
+              onPlaying={(p) => setReplay((r) => (r ? { ...r, playing: p } : r))}
+              onExit={() => setReplay(null)}
+            />
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-[var(--fw-text-muted)]">
             {mode === 'realtime' ? (

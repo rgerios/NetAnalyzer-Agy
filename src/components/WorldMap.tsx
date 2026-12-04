@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BehaviorCountry, BehaviorFlow } from '../types.ts';
 import { heatHue } from '../utils/heat.ts';
+import { MiniTrend } from './BehaviorExtras.tsx';
 import { MAP_H, MAP_W, countryName, flagEmoji, getWorldGeo } from '../utils/worldGeo.ts';
 
 export type MapMode = 'realtime' | 'static';
@@ -21,6 +22,11 @@ interface WorldMapProps {
   batch: FlowBatch | null;
   /** Janela (ms) em que um lote é reproduzido: igual ao intervalo de atualização. */
   replayMs: number;
+  /** Série recente de conexões por país (tooltip) e total do período (participação). */
+  trend?: Map<string, number[]>;
+  totalConnections?: number;
+  /** Realça só os países com IPs em listas de ameaça. */
+  threatLayer?: boolean;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -51,7 +57,7 @@ interface Live {
   done: boolean;
 }
 
-export function WorldMap({ countries, originCode, mode, selected, onSelect, batch, replayMs }: WorldMapProps) {
+export function WorldMap({ countries, originCode, mode, selected, onSelect, batch, replayMs, trend, totalConnections = 0, threatLayer = false }: WorldMapProps) {
   const geo = useMemo(() => getWorldGeo(), []);
   const [hover, setHover] = useState<{ code: string; x: number; y: number } | null>(null);
   const still = useMemo(() => reducedMotion(), []);
@@ -232,6 +238,14 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
                 fillOpacity = 0.12 + t * 0.42;
               }
             }
+            if (threatLayer && data && c.code !== originCode) {
+              if (data.threatIps > 0) {
+                fill = '#ef4444';
+                fillOpacity = 0.35 + Math.min(0.55, data.threatIps * 0.12);
+              } else {
+                fillOpacity = 0.06;
+              }
+            }
             if (c.code === originCode) {
               fill = '#2563eb';
               fillOpacity = 0.55;
@@ -281,7 +295,7 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
         {/* Pontos vermelhos: onde estão os destinos (centro do país: a base é por país) */}
         <g pointerEvents="none">
           {countries
-            .filter((c) => c.code !== originCode)
+            .filter((c) => c.code !== originCode && (!threatLayer || c.threatIps > 0))
             .slice(0, mode === 'static' ? 60 : 24)
             .map((c) => {
               const g = geo.byCode.get(c.code);
@@ -318,17 +332,33 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
       {hovered && hover && (
         <div
           role="tooltip"
-          className="pointer-events-none absolute z-10 w-56 rounded-lg border border-[var(--fw-border-strong)] bg-white p-3 text-xs shadow-xl"
+          className="pointer-events-none absolute z-10 w-60 rounded-lg border border-[var(--fw-border-strong)] bg-white p-3 text-xs shadow-xl"
           style={{ left: hover.x + 14, top: hover.y + 14 }}
         >
           <p className="font-semibold text-[var(--fw-heading)]">
             {flagEmoji(hovered.code)} {countryName(hovered.code)}
           </p>
           <p className="mt-1 text-[var(--fw-text-muted)] tabular-nums">
-            {fmt(hovered.connections)} conexões · {fmt(hovered.blocked)} bloqueadas
+            {fmt(hovered.connections)} conexões · {fmt(hovered.ips)} IPs
           </p>
-          <p className="text-[var(--fw-text-muted)] tabular-nums">{fmt(hovered.ips)} IPs distintos</p>
+          {totalConnections > 0 && (
+            <div className="mt-1.5">
+              <div className="h-1.5 rounded-full bg-[var(--fw-border)] overflow-hidden">
+                <div className="h-full rounded-full" style={{ width: `${Math.max(2, (hovered.connections / totalConnections) * 100)}%`, background: 'linear-gradient(90deg,#3b82f6,#22d3ee)' }} />
+              </div>
+              <p className="mt-0.5 text-[10px] text-[var(--fw-text-subtle)] tabular-nums">{((hovered.connections / totalConnections) * 100).toFixed(1)}% do tráfego externo</p>
+            </div>
+          )}
+          <p className="mt-1 tabular-nums text-amber-600">
+            {hovered.connections > 0 ? Math.round((hovered.blocked / hovered.connections) * 100) : 0}% bloqueadas ({fmt(hovered.blocked)})
+          </p>
+          {(trend?.get(hovered.code)?.length ?? 0) > 1 && (
+            <div className="mt-1">
+              <MiniTrend values={trend?.get(hovered.code) ?? []} w={200} h={26} />
+            </div>
+          )}
           {hovered.threatIps > 0 && <p className="mt-1 font-semibold text-red-600">{fmt(hovered.threatIps)} IP(s) em lista de ameaça</p>}
+          <p className="mt-1 text-[10px] text-[var(--fw-text-subtle)]">Clique para ver os detalhes</p>
         </div>
       )}
     </div>
