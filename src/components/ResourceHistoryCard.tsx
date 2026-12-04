@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, strokeFor, useIntroAnimation, type TipRow } from './chartKit.tsx';
+import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, strokeFor, useIntroAnimation, type TipRow, ANIM_BAR_MS, ANIM_LINE_MS } from './chartKit.tsx';
 import type { AuditOverview, FirewallVendor, MetricSample } from '../types.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 
@@ -170,8 +170,8 @@ export function ResourceHistoryCard({ vendor, overview }: ResourceHistoryCardPro
                     <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} title={(r) => formatDateTime(String(r.ts))}
                       rows={{ cpu: { name: 'CPU', color: GRAD.p95[0], fmt: (v) => `${v.toFixed(0)}%` }, mem: { name: 'Memória', color: GRAD.requests[1], fmt: (v) => `${v.toFixed(0)}%` } }} />
                   )} />
-                  <Area className="glow-amber" type="monotone" dataKey="cpu" name="CPU" stroke={strokeFor('p95-s-res', data.map((d) => d.cpu ?? null), GRAD.p95[0])} fill="url(#p95-f-res)" fillOpacity={0.5} dot={false} strokeWidth={2.25} connectNulls isAnimationActive={intro} animationDuration={900} />
-                  <Area className="glow-blue" type="monotone" dataKey="mem" name="Memória" stroke={strokeFor('requests-s-res', data.map((d) => d.mem ?? null), GRAD.requests[1])} fill="url(#requests-f-res)" dot={false} strokeWidth={2.25} connectNulls isAnimationActive={intro} animationDuration={900} />
+                  <Area className="glow-amber" type="monotone" dataKey="cpu" name="CPU" stroke={strokeFor('p95-s-res', data.map((d) => d.cpu ?? null), GRAD.p95[0])} fill="url(#p95-f-res)" fillOpacity={0.5} dot={false} strokeWidth={2.25} connectNulls isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
+                  <Area className="glow-blue" type="monotone" dataKey="mem" name="Memória" stroke={strokeFor('requests-s-res', data.map((d) => d.mem ?? null), GRAD.requests[1])} fill="url(#requests-f-res)" dot={false} strokeWidth={2.25} connectNulls isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
@@ -189,8 +189,8 @@ export function ResourceHistoryCard({ vendor, overview }: ResourceHistoryCardPro
                     <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} title={(r) => formatDateTime(String(r.ts))}
                       rows={{ rx: { name: 'WAN download', color: GRAD.teal[0], fmt: (v) => `${v} Mbps` }, tx: { name: 'WAN upload', color: GRAD.violet[0], fmt: (v) => `${v} Mbps` } }} />
                   )} />
-                  <Area className="glow-teal" type="monotone" dataKey="rx" name="WAN download (Mbps)" stroke={strokeFor('teal-s-wan', data.map((d) => d.rx ?? null), GRAD.teal[0])} fill="url(#teal-f-wan)" dot={false} strokeWidth={2.25} isAnimationActive={intro} animationDuration={900} />
-                  <Area type="monotone" dataKey="tx" name="WAN upload (Mbps)" stroke={strokeFor('violet-s-wan', data.map((d) => d.tx ?? null), GRAD.violet[0])} fill="url(#violet-f-wan)" dot={false} strokeWidth={2.25} style={{ filter: 'drop-shadow(0 0 5px rgba(167,139,250,0.6))' }} isAnimationActive={intro} animationDuration={900} />
+                  <Area className="glow-teal" type="monotone" dataKey="rx" name="WAN download (Mbps)" stroke={strokeFor('teal-s-wan', data.map((d) => d.rx ?? null), GRAD.teal[0])} fill="url(#teal-f-wan)" dot={false} strokeWidth={2.25} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
+                  <Area type="monotone" dataKey="tx" name="WAN upload (Mbps)" stroke={strokeFor('violet-s-wan', data.map((d) => d.tx ?? null), GRAD.violet[0])} fill="url(#violet-f-wan)" dot={false} strokeWidth={2.25} style={{ filter: 'drop-shadow(0 0 5px rgba(167,139,250,0.6))' }} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
                 </AreaChart>
               </ResponsiveContainer>
             </div>

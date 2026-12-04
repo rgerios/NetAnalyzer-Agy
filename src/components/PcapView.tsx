@@ -13,7 +13,8 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { ANIM_BAR_MS, ANIM_LINE_MS, BarLineToggle, useBarLineStyle } from './chartKit.tsx';
 import type {
   FirewallVendor,
   PcapConversation,
@@ -972,6 +973,7 @@ function StatCard({ label, value, sub }: { label: string; value: string; sub?: s
 }
 
 function DiagnosticTab({ summary, loading, onFilter }: { summary: PcapSummary | null; loading: boolean; onFilter: (f: string) => void }) {
+  const pktStyle = useBarLineStyle('pcap-packets');
   if (loading && !summary) return <Loading />;
   if (!summary) return null;
   const timeline = summary.timeline.map((b) => ({
@@ -1028,20 +1030,24 @@ function DiagnosticTab({ summary, loading, onFilter }: { summary: PcapSummary | 
 
       <div className="grid lg:grid-cols-2 gap-4">
         <div className="bg-white border border-[var(--fw-border)] rounded-lg p-4">
-          <h3 className="text-sm font-semibold text-[var(--fw-heading)] mb-3">Pacotes ao longo do tempo</h3>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h3 className="text-sm font-semibold text-[var(--fw-heading)]">Pacotes ao longo do tempo</h3>
+            <BarLineToggle withLine={pktStyle.withLine} onChange={pktStyle.choose} />
+          </div>
           <div style={{ height: 200 }}>
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={timeline} margin={{ left: 0, right: 8, top: 4, bottom: 0 }}>
+              <ComposedChart data={timeline.map((p) => ({ ...p, total: p.ok + p.problems }))} margin={{ left: 0, right: 8, top: 4, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--fw-border)" vertical={false} />
                 <XAxis dataKey="t" tickFormatter={(v: number) => `${v.toFixed(v < 10 ? 1 : 0)}s`} tick={{ fontSize: 10 }} />
                 <YAxis tick={{ fontSize: 10 }} width={42} />
                 <Tooltip
-                  formatter={(v, n) => [Number(v).toLocaleString('pt-BR'), n === 'ok' ? 'Normais' : 'Com problema']}
+                  formatter={(v, n) => [Number(v).toLocaleString('pt-BR'), n === 'ok' ? 'Normais' : n === 'problems' ? 'Com problema' : 'Total']}
                   labelFormatter={(v) => `a partir de ${Number(v).toFixed(2)} s`}
                 />
-                <Bar dataKey="ok" stackId="a" fill="#3b82f6" />
-                <Bar dataKey="problems" stackId="a" fill="#ef4444" />
-              </BarChart>
+                <Bar dataKey="ok" stackId="a" fill="#3b82f6" isAnimationActive={pktStyle.animate} animationDuration={ANIM_BAR_MS} />
+                <Bar dataKey="problems" stackId="a" fill="#ef4444" isAnimationActive={pktStyle.animate} animationDuration={ANIM_BAR_MS} />
+                {pktStyle.withLine && <Line type="monotone" dataKey="total" stroke="#2dd4bf" strokeWidth={2.25} dot={false} isAnimationActive={pktStyle.animate} animationBegin={ANIM_BAR_MS / 2} animationDuration={ANIM_LINE_MS} />}
+              </ComposedChart>
             </ResponsiveContainer>
           </div>
           <p className="text-[11px] text-[var(--fw-text-muted)] mt-1">Em vermelho: pacotes com RST, retransmissão, DNS com erro, ICMP de erro ou alerta TLS.</p>

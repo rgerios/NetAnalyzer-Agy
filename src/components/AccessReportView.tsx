@@ -6,7 +6,7 @@ import { formatBytes } from '../../shared/destinations.ts';
 import { downloadCsv } from '../utils/csv.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
-import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, useIntroAnimation, type TipRow } from './chartKit.tsx';
+import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, useIntroAnimation, type TipRow, ANIM_BAR_MS, ANIM_LINE_MS } from './chartKit.tsx';
 
 function periodLabel(minutes: number): string {
   if (minutes >= 1440 && minutes % 1440 === 0) return `${minutes / 1440} dia(s)`;
@@ -423,8 +423,8 @@ export function AccessReportView({ vendor, refreshToken }: AccessReportViewProps
                       <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} title={(r) => String(r.hora ?? '')}
                         rows={{ Download: { name: 'Download', color: GRAD.requests[1], fmt: (v) => `${v.toFixed(2)} Mbps` }, Upload: { name: 'Upload', color: GRAD.violet[0], fmt: (v) => `${v.toFixed(2)} Mbps` } }} />
                     )} />
-                    <Area className="glow-blue" type="monotone" dataKey="Download" stroke={GRAD.requests[1]} strokeWidth={2.25} fill="url(#requests-f-bw)" dot={false} isAnimationActive={intro} animationDuration={900} />
-                    <Area type="monotone" dataKey="Upload" stroke={GRAD.violet[0]} strokeWidth={2.25} fill="url(#violet-f-bw)" dot={false} style={{ filter: 'drop-shadow(0 0 5px rgba(167,139,250,0.6))' }} isAnimationActive={intro} animationDuration={900} />
+                    <Area className="glow-blue" type="monotone" dataKey="Download" stroke={GRAD.requests[1]} strokeWidth={2.25} fill="url(#requests-f-bw)" dot={false} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
+                    <Area type="monotone" dataKey="Upload" stroke={GRAD.violet[0]} strokeWidth={2.25} fill="url(#violet-f-bw)" dot={false} style={{ filter: 'drop-shadow(0 0 5px rgba(167,139,250,0.6))' }} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>

@@ -1,6 +1,6 @@
 /** Gráficos do painel do ALB (usados na tela normal e no modo TV). */
 import { useId } from 'react';
-import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, latestMarker, strokeFor, useIntroAnimation, type TipRow } from './chartKit.tsx';
+import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, latestMarker, strokeFor, useIntroAnimation, type TipRow, ANIM_BAR_MS, ANIM_LINE_MS } from './chartKit.tsx';
 export { AXIS_TICK, ChartTip, GRAD, SeriesDefs, useIntroAnimation, type TipRow } from './chartKit.tsx';
 import { Area, AreaChart, Bar, CartesianGrid, ComposedChart, Pie, PieChart, ReferenceDot, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { HttpInsights } from '../../shared/httpInsights.ts';
@@ -64,9 +64,9 @@ export function TrafficChart({ data, height = 230 }: { data: HttpInsights['timel
             <YAxis yAxisId="l" tick={AXIS_TICK} tickLine={false} axisLine={false} width={44} allowDecimals={false} />
             <YAxis yAxisId="r" orientation="right" tick={AXIS_TICK} tickLine={false} axisLine={false} width={48} tickFormatter={(v) => fmtMs(Number(v))} />
             <Tooltip cursor={{ stroke: 'var(--fw-border-strong)', strokeDasharray: '3 4' }} content={(p) => <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} rows={tip} />} />
-            <Bar yAxisId="l" dataKey="err" fill={`url(#errors-f-${id})`} radius={[5, 5, 0, 0]} maxBarSize={10} isAnimationActive={intro} />
-            <Area className="glow-blue" yAxisId="l" type="monotone" dataKey="req" stroke={strokeFor(`requests-s-${id}`, rows.map((r) => r.req), GRAD.requests[1])} strokeWidth={2.5} fill={`url(#requests-f-${id})`} isAnimationActive={intro} animationDuration={900} />
-            <Area className="glow-amber" yAxisId="r" type="monotone" dataKey="p95" stroke={strokeFor(`p95-s-${id}`, rows.map((r) => r.p95), GRAD.p95[0])} strokeWidth={2} fill="none" dot={false} isAnimationActive={intro} animationDuration={900} />
+            <Bar yAxisId="l" dataKey="err" fill={`url(#errors-f-${id})`} radius={[5, 5, 0, 0]} maxBarSize={10} isAnimationActive={intro} animationDuration={ANIM_BAR_MS} />
+            <Area className="glow-blue" yAxisId="l" type="monotone" dataKey="req" stroke={strokeFor(`requests-s-${id}`, rows.map((r) => r.req), GRAD.requests[1])} strokeWidth={2.5} fill={`url(#requests-f-${id})`} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
+            <Area className="glow-amber" yAxisId="r" type="monotone" dataKey="p95" stroke={strokeFor(`p95-s-${id}`, rows.map((r) => r.p95), GRAD.p95[0])} strokeWidth={2} fill="none" dot={false} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
             {rows[li].req > 0 && <ReferenceDot yAxisId="l" x={li} y={rows[li].req} r={0} ifOverflow="visible" shape={latestMarker(nf(rows[li].req), GRAD.requests[1])} />}
           </ComposedChart>
         </ResponsiveContainer>
@@ -95,7 +95,7 @@ export function Donut({ parts, total, center, caption, label, size = 170 }: {
               </linearGradient>
             ))}
           </defs>
-          <Pie data={visible.map((p, i) => ({ ...p, fill: `url(#dn-${id}-${i})` }))} dataKey="value" nameKey="label" innerRadius="72%" outerRadius="98%" cornerRadius={visible.length > 1 ? 7 : 0} paddingAngle={visible.length > 1 ? 4 : 0} stroke="none" startAngle={90} endAngle={-270} isAnimationActive={intro} animationDuration={900} />
+          <Pie data={visible.map((p, i) => ({ ...p, fill: `url(#dn-${id}-${i})` }))} dataKey="value" nameKey="label" innerRadius="72%" outerRadius="98%" cornerRadius={visible.length > 1 ? 7 : 0} paddingAngle={visible.length > 1 ? 4 : 0} stroke="none" startAngle={90} endAngle={-270} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
           <Tooltip content={(p) => <ChartTip active={p.active} payload={(p.payload as unknown as Array<{ name?: string; value?: number; payload?: { label?: string; color?: string } }>)?.map((x) => ({ dataKey: x.payload?.label, value: x.value, payload: { t: x.payload?.label } }))} rows={Object.fromEntries(parts.map((q) => [q.label, { name: q.label, color: q.color, fmt: nf }]))} />} />
         </PieChart>
         <div className="absolute inset-0 grid place-content-center text-center pointer-events-none">
@@ -164,7 +164,7 @@ export function KpiCard({ label, value, badge, sub, series, color, big }: {
               d.index === lastIdx && d.cx !== undefined && d.cy !== undefined
                 ? <circle key="end" cx={d.cx} cy={d.cy} r={3.5} fill="#fff" stroke={color} strokeWidth={2} />
                 : <g key={d.index} />
-            )} isAnimationActive={intro} animationDuration={900} style={{ filter: `drop-shadow(0 0 4px ${color})` }} />
+            )} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} style={{ filter: `drop-shadow(0 0 4px ${color})` }} />
           </AreaChart>
         </ResponsiveContainer>
       </div>
@@ -237,9 +237,9 @@ export function FlowChart({ data, kind, height = 230 }: { data: FacetTimelinePoi
             {/* escala fixa: poucos por cento não parecem um pico */}
             <YAxis yAxisId="r" orientation="right" domain={[0, 100]} tick={AXIS_TICK} tickLine={false} axisLine={false} width={44} tickFormatter={(v) => `${v}%`} />
             <Tooltip cursor={{ stroke: 'var(--fw-border-strong)', strokeDasharray: '3 4' }} content={(p) => <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} rows={tip} />} />
-            <Bar yAxisId="l" dataKey="bad" fill={`url(#errors-f-${id})`} radius={[5, 5, 0, 0]} maxBarSize={10} isAnimationActive={intro} />
-            <Area className="glow-blue" yAxisId="l" type="monotone" dataKey="ok" stroke={strokeFor(`requests-s-${id}`, rows.map((r) => r.ok), GRAD.requests[1])} strokeWidth={2.5} fill={`url(#requests-f-${id})`} isAnimationActive={intro} animationDuration={900} />
-            <Area className="glow-amber" yAxisId="r" type="monotone" dataKey="pct" stroke={strokeFor(`p95-s-${id}`, rows.map((r) => r.pct), GRAD.p95[0])} strokeWidth={2} fill="none" dot={false} isAnimationActive={intro} animationDuration={900} />
+            <Bar yAxisId="l" dataKey="bad" fill={`url(#errors-f-${id})`} radius={[5, 5, 0, 0]} maxBarSize={10} isAnimationActive={intro} animationDuration={ANIM_BAR_MS} />
+            <Area className="glow-blue" yAxisId="l" type="monotone" dataKey="ok" stroke={strokeFor(`requests-s-${id}`, rows.map((r) => r.ok), GRAD.requests[1])} strokeWidth={2.5} fill={`url(#requests-f-${id})`} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
+            <Area className="glow-amber" yAxisId="r" type="monotone" dataKey="pct" stroke={strokeFor(`p95-s-${id}`, rows.map((r) => r.pct), GRAD.p95[0])} strokeWidth={2} fill="none" dot={false} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
             {rows[li].ok > 0 && <ReferenceDot yAxisId="l" x={li} y={rows[li].ok} r={0} ifOverflow="visible" shape={latestMarker(nf(rows[li].ok), GRAD.requests[1])} />}
           </ComposedChart>
         </ResponsiveContainer>

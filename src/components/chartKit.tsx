@@ -102,3 +102,51 @@ export function SeriesDefs({ id, series }: { id: string; series: Array<{ key: ke
 
 
 export const nfBr = (n: number): string => n.toLocaleString('pt-BR');
+
+
+/** Animação mais lenta que o padrão do recharts (barras 400 ms, linhas 1,5 s): barras 900 ms e linhas 1,5 s. */
+export const ANIM_BAR_MS = 900;
+export const ANIM_LINE_MS = 1500;
+
+/**
+ * Estilo "Barras" ou "Barras + linha" de um gráfico, lembrado no navegador por `storageKey`.
+ * `animate` fica ligado na primeira exibição e quando o usuário troca o estilo.
+ */
+export function useBarLineStyle(storageKey: string): { withLine: boolean; animate: boolean; choose: (withLine: boolean) => void } {
+  const intro = useIntroAnimation();
+  const key = `fwaudit:chart-style:${storageKey}`;
+  const [withLine, setWithLine] = useState(() => {
+    try {
+      return localStorage.getItem(key) !== 'bars';
+    } catch {
+      return true;
+    }
+  });
+  const [toggled, setToggled] = useState(false);
+  const choose = (v: boolean) => {
+    setWithLine(v);
+    setToggled(true);
+    try {
+      localStorage.setItem(key, v ? 'bars-line' : 'bars');
+    } catch {
+      /* sem armazenamento: só não lembra a escolha */
+    }
+  };
+  return { withLine, animate: intro || toggled, choose };
+}
+
+/** Seletor "Barras | Barras + linha". */
+export function BarLineToggle({ withLine, onChange, className = '' }: { withLine: boolean; onChange: (withLine: boolean) => void; className?: string }) {
+  const seg = (active: boolean) =>
+    `whitespace-nowrap px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${active ? 'bg-[var(--fw-surface)] text-[var(--fw-heading)] shadow-xs' : 'text-[var(--fw-text-muted)] hover:text-[var(--fw-heading)]'}`;
+  return (
+    <div className={`inline-flex shrink-0 gap-0.5 rounded-lg bg-[var(--fw-surface-alt)] p-0.5 ${className}`} role="group" aria-label="Estilo do gráfico">
+      <button type="button" aria-pressed={!withLine} onClick={() => onChange(false)} className={seg(!withLine)}>
+        Barras
+      </button>
+      <button type="button" aria-pressed={withLine} onClick={() => onChange(true)} className={seg(withLine)}>
+        Barras + linha
+      </button>
+    </div>
+  );
+}

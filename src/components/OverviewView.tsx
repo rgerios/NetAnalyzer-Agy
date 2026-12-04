@@ -28,15 +28,15 @@ import {
 import {
   Area,
   Bar,
-  BarChart,
   CartesianGrid,
   ComposedChart,
+  Line,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, strokeFor, useIntroAnimation, type TipRow } from './chartKit.tsx';
+import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, strokeFor, useIntroAnimation, useBarLineStyle, BarLineToggle, type TipRow, ANIM_BAR_MS, ANIM_LINE_MS } from './chartKit.tsx';
 import type { ActiveSection, AuditOverview, FirewallVendor } from '../types.ts';
 import { VENDOR_THEMES } from '../utils/vendorTheme.ts';
 import { OverviewAlertCenter } from './OverviewAlertCenter.tsx';
@@ -162,6 +162,7 @@ export function OverviewView({
 }: OverviewViewProps) {
   const theme = VENDOR_THEMES[vendor];
   const intro = useIntroAnimation();
+  const ifcStyle = useBarLineStyle('interfaces');
   const [layout, setLayout] = useState<WidgetPreference[]>(() => loadSavedLayout(vendor));
   const [draggingId, setDraggingId] = useState<WidgetId | null>(null);
   const [dragOverId, setDragOverId] = useState<WidgetId | null>(null);
@@ -640,10 +641,11 @@ export function OverviewView({
                       <Network className="w-3.5 h-3.5 text-[var(--fw-accent)]" /> Vazão Instantânea
                       por Interface (Mbps)
                     </span>
+                    <BarLineToggle withLine={ifcStyle.withLine} onChange={ifcStyle.choose} />
                   </div>
                   <div className="h-56 w-full">
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={telemetry.interfaces} margin={{ top: 8, right: 8, left: -8, bottom: 0 }}>
+                      <ComposedChart data={telemetry.interfaces} margin={{ top: 8, right: 8, left: -8, bottom: 0 }}>
                         <SeriesDefs id="ifc" series={[{ key: 'requests' }, { key: 'teal' }]} />
                         <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
                         <XAxis dataKey="name" tick={AXIS_TICK} tickLine={false} axisLine={false} />
@@ -662,9 +664,15 @@ export function OverviewView({
                             />
                           )}
                         />
-                        <Bar dataKey="rxMbps" name="Download (Rx Mbps)" fill="url(#requests-f-ifc)" radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={intro} />
-                        <Bar dataKey="txMbps" name="Upload (Tx Mbps)" fill="url(#teal-f-ifc)" radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={intro} />
-                      </BarChart>
+                        <Bar dataKey="rxMbps" name="Download (Rx Mbps)" fill="url(#requests-f-ifc)" radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={ifcStyle.animate} animationDuration={ANIM_BAR_MS} />
+                        <Bar dataKey="txMbps" name="Upload (Tx Mbps)" fill="url(#teal-f-ifc)" radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={ifcStyle.animate} animationDuration={ANIM_BAR_MS} />
+                        {ifcStyle.withLine && (
+                          <>
+                            <Line className="glow-blue" type="monotone" dataKey="rxMbps" stroke={GRAD.requests[1]} strokeWidth={2.25} dot={{ r: 3 }} isAnimationActive={ifcStyle.animate} animationBegin={ANIM_BAR_MS / 2} animationDuration={ANIM_LINE_MS} legendType="none" />
+                            <Line className="glow-teal" type="monotone" dataKey="txMbps" stroke={GRAD.teal[1]} strokeWidth={2.25} dot={{ r: 3 }} isAnimationActive={ifcStyle.animate} animationBegin={ANIM_BAR_MS / 2} animationDuration={ANIM_LINE_MS} legendType="none" />
+                          </>
+                        )}
+                      </ComposedChart>
                     </ResponsiveContainer>
                   </div>
                 </div>
@@ -854,9 +862,9 @@ export function OverviewView({
                       />
                     )}
                   />
-                  <Area className="glow-blue" type="monotone" dataKey="total" name="Total processado" stroke={strokeFor('requests-s-h24', hourlyData.map((h) => h.total), GRAD.requests[1])} strokeWidth={2.5} fill="url(#requests-f-h24)" dot={false} activeDot={{ r: 4.5, fill: '#fff', stroke: GRAD.requests[1], strokeWidth: 2 }} isAnimationActive={intro} animationDuration={900} />
-                  <Area className="glow-teal" type="monotone" dataKey="allow" name="Permitidos" stroke={GRAD.teal[0]} strokeWidth={2} fill="none" dot={false} isAnimationActive={intro} animationDuration={900} />
-                  <Area className="glow-red" type="monotone" dataKey="blocked" name="Bloqueados (Drop/Deny)" stroke={GRAD.errors[0]} strokeWidth={2} strokeDasharray="5 4" fill="none" dot={false} isAnimationActive={intro} animationDuration={900} />
+                  <Area className="glow-blue" type="monotone" dataKey="total" name="Total processado" stroke={strokeFor('requests-s-h24', hourlyData.map((h) => h.total), GRAD.requests[1])} strokeWidth={2.5} fill="url(#requests-f-h24)" dot={false} activeDot={{ r: 4.5, fill: '#fff', stroke: GRAD.requests[1], strokeWidth: 2 }} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
+                  <Area className="glow-teal" type="monotone" dataKey="allow" name="Permitidos" stroke={GRAD.teal[0]} strokeWidth={2} fill="none" dot={false} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
+                  <Area className="glow-red" type="monotone" dataKey="blocked" name="Bloqueados (Drop/Deny)" stroke={GRAD.errors[0]} strokeWidth={2} strokeDasharray="5 4" fill="none" dot={false} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
                 </ComposedChart>
               </ResponsiveContainer>
             </div>

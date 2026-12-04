@@ -21,7 +21,7 @@ import {
 } from 'recharts';
 import type { FirewallVendor, IpConsumptionReport } from '../types.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
-import { AXIS_TICK, ChartTip, GRAD, SeriesDefs, useIntroAnimation, type TipRow } from './chartKit.tsx';
+import { AXIS_TICK, ChartTip, GRAD, SeriesDefs, useIntroAnimation, type TipRow, ANIM_BAR_MS, ANIM_LINE_MS } from './chartKit.tsx';
 
 interface IpConsumptionPanelProps {
   vendor: FirewallVendor;
@@ -323,10 +323,10 @@ export function IpConsumptionPanel({
                           )}
                         />
                         {(chartMode === 'combo' || chartMode === 'bar') && (
-                          <Bar dataKey="mbps" name="Vazão (Barras)" fill="url(#requests-f-ipc)" radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={intro} />
+                          <Bar dataKey="mbps" name="Vazão (Barras)" fill="url(#requests-f-ipc)" radius={[6, 6, 0, 0]} maxBarSize={22} isAnimationActive={intro} animationDuration={ANIM_BAR_MS} />
                         )}
                         {(chartMode === 'combo' || chartMode === 'line') && (
-                          <Area className="glow-blue" type="monotone" dataKey="mbps" name="Tendência (Linha)" stroke={GRAD.requests[1]} strokeWidth={2.5} fill="none" dot={false} activeDot={{ r: 5, fill: '#fff', stroke: GRAD.requests[1], strokeWidth: 2 }} isAnimationActive={intro} animationDuration={900} />
+                          <Area className="glow-blue" type="monotone" dataKey="mbps" name="Tendência (Linha)" stroke={GRAD.requests[1]} strokeWidth={2.5} fill="none" dot={false} activeDot={{ r: 5, fill: '#fff', stroke: GRAD.requests[1], strokeWidth: 2 }} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
                         )}
                       </ComposedChart>
                     </ResponsiveContainer>
