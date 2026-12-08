@@ -27,6 +27,10 @@ As seções abaixo descrevem os mesmos passos feitos à mão.
 
 ---
 
+### Esqueceu a senha do administrador?
+
+`./reset-admin.sh` pergunta o usuário e a senha nova (ou `--generate` para gerar). Remove todos os logins do painel e cria um único administrador; logs e configurações ficam. Para o Portainer: `./reset-admin.sh --portainer`.
+
 ## 1. Pré-requisitos no Ubuntu Server
 
 Instale o Docker Engine e o plugin `docker compose`:

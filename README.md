@@ -334,6 +334,7 @@ Then open `https://<server-ip>` and create the administrator account.
 |---|---|
 | `./deploy.sh` | Install what is missing, create `.env`, build and start (idempotent) |
 | `./deploy.sh --update` | `git pull`, rebuild and restart |
+| `./reset-admin.sh` | Reset the panel administrator password (`--portainer` for Portainer, `--help` for options) |
 | `./deploy.sh hml` | Staging environment (other folder/branch, ports `8443` / `5614` / `5615`) |
 | `docker compose down -v && ./deploy.sh` | ⚠️ Start from scratch — **deletes the database** |
 

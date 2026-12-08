@@ -333,6 +333,7 @@ Depois abra `https://<ip-do-servidor>` e crie a conta de administrador.
 |---|---|
 | `./deploy.sh` | Instala o que falta, cria o `.env`, constrói e sobe (pode repetir sem risco) |
 | `./deploy.sh --update` | `git pull`, reconstrói e reinicia |
+| `./reset-admin.sh` | Redefine a senha do administrador do painel (`--portainer` para o Portainer, `--help` para as opções) |
 | `./deploy.sh hml` | Ambiente de homologação (outra pasta/branch, portas `8443` / `5614` / `5615`) |
 | `docker compose down -v && ./deploy.sh` | ⚠️ Recomeçar do zero — **apaga o banco** |
 
