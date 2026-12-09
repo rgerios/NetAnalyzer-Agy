@@ -153,8 +153,8 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
           setBatch({ id: batchId.current, flows: data.flows, sampleEvery: data.flowsSampleEvery });
           setLiveStats({
             conns: data.flowsTotal,
-            blocked: data.flows.filter((f) => f.blocked).length * data.flowsSampleEvery,
-            threat: data.flows.filter((f) => f.threat).length * data.flowsSampleEvery,
+            blocked: data.flowsBlockedTotal ?? data.flows.filter((f) => f.blocked).length * data.flowsSampleEvery,
+            threat: data.flowsThreatTotal ?? data.flows.filter((f) => f.threat).length * data.flowsSampleEvery,
             replay: data.flowsReplay === true,
           });
         }

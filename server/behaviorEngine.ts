@@ -14,6 +14,21 @@ const MAX_IPS_TRACKED = 30_000;
 // Na primeira carga mostra o último minuto (ajustável, útil para demonstração com logs antigos)
 const DEFAULT_FLOW_WINDOW_MS = Math.max(1000, Number(process.env.BEHAVIOR_FLOW_WINDOW_MS) || 60_000);
 const MAX_FLOWS = 500;
+
+/** Amostra para o mapa: todos os bloqueados/ameaças (até max/2, espaçados) + liberadas espaçadas; em ordem de tempo. */
+export function sampleFlows<T extends { ms: number; blocked: boolean; threat: boolean }>(recent: T[], max: number): T[] {
+  if (recent.length <= max) return recent;
+  const spread = (list: T[], n: number) => {
+    if (list.length <= n) return list;
+    const step = list.length / n;
+    return Array.from({ length: n }, (_, i) => list[Math.floor(i * step)]);
+  };
+  const special = recent.filter((f) => f.blocked || f.threat);
+  const normal = recent.filter((f) => !f.blocked && !f.threat);
+  const keep = spread(special, Math.floor(max / 2));
+  const rest = spread(normal, max - keep.length);
+  return [...keep, ...rest].sort((a, b) => a.ms - b.ms);
+}
 const FALLBACK_ORIGIN = 'BR';
 
 interface IpAcc {
@@ -249,10 +264,12 @@ export function buildBehaviorReport(params: {
 
   const all = [...ips.values()].sort((a, b) => b.connections - a.connections);
   recent.sort((a, b) => a.ms - b.ms);
+  // Bloqueios e ameaças são raros (ex.: GeoIP do WAF, < 1%): numa amostra uniforme quase nunca
+  // apareciam no mapa. Entram todos (até metade da amostra); as liberadas preenchem o resto.
+  const flowsBlockedTotal = recent.filter((f) => f.blocked).length;
+  const flowsThreatTotal = recent.filter((f) => f.threat).length;
   const flowsSampleEvery = Math.max(1, Math.ceil(recent.length / MAX_FLOWS));
-  const flows: BehaviorFlow[] = recent
-    .filter((_, i) => i % flowsSampleEvery === 0)
-    .map(({ ms: _ms, ...f }) => f);
+  const flows: BehaviorFlow[] = sampleFlows(recent, MAX_FLOWS).map(({ ms: _ms, ...f }) => f);
 
   return {
     generatedAt: new Date().toISOString(),
@@ -272,6 +289,8 @@ export function buildBehaviorReport(params: {
     threats: all.filter((a) => a.lookup.threats.length > 0).slice(0, 100).map(toIp),
     flows,
     flowsTotal: recent.length,
+    flowsBlockedTotal,
+    flowsThreatTotal,
     flowsReplay,
     flowsSampleEvery,
     intel: intelStatus(intel),

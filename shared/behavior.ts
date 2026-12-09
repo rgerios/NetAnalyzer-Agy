@@ -74,6 +74,9 @@ export interface BehaviorReport {
   /** Sem conexões novas (AWS entrega em lotes): o mapa reproduz eventos recentes. */
   flowsReplay?: boolean;
   flowsSampleEvery: number;
+  /** Totais reais entre os eventos recentes (a amostra do mapa privilegia bloqueios e ameaças). */
+  flowsBlockedTotal?: number;
+  flowsThreatTotal?: number;
   intel: BehaviorIntelStatus;
   dataSource: 'memory' | 'database';
   truncated: boolean;
