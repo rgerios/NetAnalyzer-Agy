@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
-import { buildSyslogSearchText, PostgresStore, SYSLOG_COUNT_CAP, SyslogSearchTimeoutError } from '../server/database.ts';
+import { buildSyslogSearchText, decodeSyslogCursor, PostgresStore, SYSLOG_COUNT_CAP, SyslogSearchTimeoutError } from '../server/database.ts';
 import type { SyslogEvent } from '../server/types.ts';
 
 /**
@@ -293,6 +293,45 @@ describe('busca de syslogs no PostgreSQL', { skip: !URL }, () => {
     assert.equal(page2.events.length, 250);
     const ids = new Set([...r.events, ...page2.events].map((e) => (e as { id: string }).id));
     assert.equal(ids.size, 500, 'páginas não se repetem');
+  });
+
+  it('o cursor pagina todo o resultado sem repetir nem pular linhas, e sem contar', async () => {
+    const seen: string[] = [];
+    let cursor: { at: string; id: string } | undefined;
+    for (let guard = 0; guard < 50; guard++) {
+      const r = await store.querySyslogs(SEARCH_SITE, { limit: 97, offset: 0, srcIp: '10.0.3.', cursor, skipCount: true });
+      assert.equal(r.matched, null, 'sem contagem');
+      seen.push(...r.events.map((e) => e.id));
+      if (!r.nextCursor) break;
+      cursor = decodeSyslogCursor(r.nextCursor);
+      assert.ok(cursor, 'cursor válido');
+    }
+    const expected = all.filter((e) => e.srcIp.includes('10.0.3.')).map((e) => e.id).sort();
+    assert.equal(new Set(seen).size, seen.length, 'sem repetição');
+    assert.deepEqual([...seen].sort(), expected);
+    // a contagem separada bate com o total paginado
+    const c = await store.countSyslogs(SEARCH_SITE, { srcIp: '10.0.3.' });
+    assert.equal(c.matched, expected.length);
+    // cursor inválido é ignorado
+    assert.equal(decodeSyslogCursor('lixo'), undefined);
+  });
+
+  it('o período de/até (busca histórica) restringe pelas duas pontas', async () => {
+    const from = new Date(Date.now() - 6 * 86400_000).toISOString();
+    const until = new Date(Date.now() - 4 * 86400_000).toISOString();
+    const r = await store.querySyslogs(SEARCH_SITE, { limit: 1000, offset: 0, sinceIso: from, untilIso: until, srcIp: '10.77.0.9' });
+    assert.equal(r.matched, 40, 'os 40 eventos de 5 dias atrás');
+    const none = await store.querySyslogs(SEARCH_SITE, { limit: 1000, offset: 0, sinceIso: until, untilIso: new Date(Date.now() - 3600_000).toISOString(), srcIp: '10.77.0.9' });
+    assert.equal(none.matched, 0);
+  });
+
+  it('o filtro de porta avulsa continua exato com o pré-filtro do índice de texto', async () => {
+    const withPort = Array.from({ length: 30 }, (_, i) => mk(20_000 + i, { dstPort: i % 3 === 0 ? 3389 : 33890 + i, message: `porta ${i}` }));
+    await withSearchText(withPort);
+    const r = await q({ dstPorts: [[3389, 3389]] });
+    const expected = withPort.filter((e) => e.dstPort === 3389).map((e) => e.id).sort();
+    assert.deepEqual(r.events.map((e) => e.id).filter((id) => Number(id.slice(1)) >= 20_000).sort(), expected);
+    assert.ok(r.events.every((e) => Number(e.dstPort) === 3389), 'nada de 33890+');
   });
 
   it('estourar o tempo limite devolve um erro tipado e a conexão segue saudável', async () => {

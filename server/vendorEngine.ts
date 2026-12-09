@@ -17,7 +17,7 @@ import {
 import { appLog } from './appLogger.ts';
 import type { AuthManager } from './authManager.ts';
 import type { PostgresStore, SyslogStats } from './database.ts';
-import { buildSyslogSearchText, SyslogSearchTimeoutError } from './database.ts';
+import { buildSyslogSearchText, decodeSyslogCursor, SyslogSearchTimeoutError } from './database.ts';
 import {
   addEventsToRuntime,
   buildHourlyLogVolume,
@@ -2059,9 +2059,16 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       const category = Object.values(KIND_CATEGORY).includes(categoryParam) ? categoryParam : '';
       const minutesRaw = Number(req.query.minutes ?? 0);
       const minutes = Number.isFinite(minutesRaw) && minutesRaw > 0 ? Math.min(43200, Math.floor(minutesRaw)) : 0;
-      const sinceIso = minutes > 0 ? new Date(Date.now() - minutes * 60 * 1000).toISOString() : undefined;
+      // Período absoluto (busca histórica) tem prioridade sobre "últimos N minutos"
+      const isoParam = (v: unknown) => (typeof v === 'string' && v && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : undefined);
+      const fromIso = isoParam(req.query.from);
+      const untilIso = isoParam(req.query.to);
+      const sinceIso = fromIso ?? (minutes > 0 ? new Date(Date.now() - minutes * 60 * 1000).toISOString() : undefined);
       const limit = Math.min(1000, Math.max(10, Number(req.query.limit || 250)));
       const offset = Math.max(0, Math.floor(Number(req.query.offset || 0)) || 0);
+      const cursor = decodeSyslogCursor(req.query.cursor);
+      const skipCount = req.query.count === '0' || Boolean(cursor);
+      const countOnly = req.query.countOnly === '1';
       const total = getRuntime(site).total;
 
       const deviceMap = new Map<string, string>();
@@ -2080,9 +2087,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       if (usePg) {
         // Busca em todo o histórico retido, direto no banco
         await flushPendingInserts();
-        let result: Awaited<ReturnType<typeof pgStore.querySyslogs>>;
-        try {
-          result = await pgStore.querySyslogs(site.id, {
+        const filters = {
           search,
           srcIp,
           dstIp,
@@ -2093,9 +2098,16 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
           category: category || undefined,
           http: httpFilter ?? undefined,
           sinceIso,
-          limit,
-          offset,
-        });
+          untilIso,
+        };
+        let result: Awaited<ReturnType<typeof pgStore.querySyslogs>>;
+        try {
+          if (countOnly) {
+            const c = await pgStore.countSyslogs(site.id, filters);
+            res.json({ total, ...c });
+            return;
+          }
+          result = await pgStore.querySyslogs(site.id, { ...filters, cursor, skipCount, limit, offset });
         } catch (err) {
           if (err instanceof SyslogSearchTimeoutError) {
             res.status(504).json({
@@ -2111,6 +2123,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
           matched: result.matched,
           matchedCapped: result.matchedCapped,
           events: result.events,
+          nextCursor: result.nextCursor,
           devices,
           offset,
           limit,
@@ -2128,6 +2141,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         }
         if (severity !== 'all' && ev.severity !== severity) return false;
         if (sinceIso && ev.ingestedAt && ev.ingestedAt < sinceIso) return false;
+        if (untilIso && ev.ingestedAt && ev.ingestedAt >= untilIso) return false;
         if (device !== 'all' && ev.firewallHost !== device && ev.serialNumber !== device) {
           return false;
         }
@@ -2140,10 +2154,15 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         return true;
       });
 
+      if (countOnly) {
+        res.json({ total, matched: filtered.length, matchedCapped: false });
+        return;
+      }
       res.json({
         total,
         matched: filtered.length,
         matchedCapped: false,
+        nextCursor: null,
         events: filtered.slice(offset, offset + limit),
         devices,
         offset,

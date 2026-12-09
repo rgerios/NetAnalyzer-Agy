@@ -335,6 +335,8 @@ export function SyslogView({
       minutes: '15',
     });
     setDevices([]);
+    setRangeForm({ from: '', to: '' });
+    setAppliedRange({ from: '', to: '' });
     setHttpForm(EMPTY_HTTP);
     setHttpApplied(EMPTY_HTTP);
     setFeedback(null);
@@ -366,7 +368,37 @@ export function SyslogView({
   const PAGE_SIZE = 250;
   const [loadingMore, setLoadingMore] = useState(false);
 
-  const fetchLogs = async (offset = 0, filters = appliedFilters, http = httpApplied) => {
+  // Cada busca cancela a anterior: uma resposta lenta e antiga nunca sobrescreve a nova
+  const searchCtrl = useRef<AbortController | null>(null);
+  const countCtrl = useRef<AbortController | null>(null);
+  const moreCtrl = useRef<AbortController | null>(null);
+  // Período personalizado (busca histórica): datas do formulário e as já aplicadas
+  const [rangeForm, setRangeForm] = useState({ from: '', to: '' });
+  const [appliedRange, setAppliedRange] = useState({ from: '', to: '' });
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [counting, setCounting] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState<number | null>(null);
+
+  const cancelSearch = () => {
+    searchCtrl.current?.abort();
+    countCtrl.current?.abort();
+    moreCtrl.current?.abort();
+    setLoading(false);
+    setLoadingMore(false);
+    setCounting(false);
+  };
+
+  const fetchLogs = async (offset = 0, filters = appliedFilters, http = httpApplied, cursor: string | null = null) => {
+    const ctrl = new AbortController();
+    moreCtrl.current?.abort();
+    if (offset === 0) {
+      searchCtrl.current?.abort();
+      countCtrl.current?.abort();
+      searchCtrl.current = ctrl;
+    } else {
+      moreCtrl.current = ctrl;
+    }
+    const startedAt = performance.now();
     if (offset === 0) setLoading(true);
     else setLoadingMore(true);
     try {
@@ -384,9 +416,19 @@ export function SyslogView({
       });
       if (category) params.set('category', category);
       if (httpFilters) for (const [k, v] of Object.entries(http)) if (v) params.set(k, v);
-      const res = await fetch(vendorApiUrl(vendor, `/syslogs?${params.toString()}`));
+      if (filters.minutes === 'custom') {
+        params.set('minutes', '0');
+        if (appliedRange.from) params.set('from', new Date(appliedRange.from).toISOString());
+        if (appliedRange.to) params.set('to', new Date(appliedRange.to).toISOString());
+      }
+      // A página vem sem contagem (aparece mais rápido); a contagem é pedida em paralelo
+      params.set('count', '0');
+      if (cursor) params.set('cursor', cursor);
+      const res = await fetch(vendorApiUrl(vendor, `/syslogs?${params.toString()}`), { signal: ctrl.signal });
+      if (ctrl.signal.aborted) return;
       if (res.ok) {
         const data = await res.json();
+        if (ctrl.signal.aborted) return;
         const page: SyslogEvent[] = data.events || [];
         setEvents((prev) => {
           if (offset === 0) return page;
@@ -394,8 +436,34 @@ export function SyslogView({
           return [...prev, ...page.filter((e) => !known.has(e.id))];
         });
         setTotal(data.total || 0);
-        setMatched(data.matched || 0);
-        setMatchedCapped(Boolean(data.matchedCapped));
+        setNextCursor(typeof data.nextCursor === 'string' ? data.nextCursor : null);
+        if (typeof data.matched === 'number') {
+          setMatched(data.matched);
+          setMatchedCapped(Boolean(data.matchedCapped));
+        } else if (offset === 0) {
+          // Enquanto conta, mostra o que já veio
+          setMatched(page.length);
+          setMatchedCapped(Boolean(data.nextCursor));
+          const cc = new AbortController();
+          countCtrl.current = cc;
+          setCounting(true);
+          const countParams = new URLSearchParams(params);
+          countParams.delete('count');
+          countParams.delete('cursor');
+          countParams.set('countOnly', '1');
+          fetch(vendorApiUrl(vendor, `/syslogs?${countParams.toString()}`), { signal: cc.signal })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((c) => {
+              if (cc.signal.aborted || !c || typeof c.matched !== 'number') return;
+              setMatched(c.matched);
+              setMatchedCapped(Boolean(c.matchedCapped));
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              if (!cc.signal.aborted) setCounting(false);
+            });
+        }
+        if (offset === 0) setElapsedMs(performance.now() - startedAt);
         setSearchError(null);
         if (Array.isArray(data.devices)) {
           setDevices(data.devices);
@@ -409,17 +477,25 @@ export function SyslogView({
           setMatchedCapped(false);
         }
       }
-    } catch {
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') return;
       setSearchError(isAws ? 'Não foi possível consultar os eventos. Verifique a conexão com o servidor.' : 'Não foi possível consultar os syslogs. Verifique a conexão com o servidor.');
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      // Uma busca cancelada não mexe no estado de carregamento da busca que a substituiu
+      if (!ctrl.signal.aborted) {
+        if (offset === 0) setLoading(false);
+        else setLoadingMore(false);
+      }
     }
   };
 
   useEffect(() => {
     void fetchLogs(0, appliedFilters, httpApplied);
-  }, [vendor, appliedFilters, httpApplied, refreshToken]);
+    return () => {
+      searchCtrl.current?.abort();
+      countCtrl.current?.abort();
+    };
+  }, [vendor, appliedFilters, httpApplied, appliedRange, refreshToken]);
 
   useEffect(() => {
     const el = scrollBoxRef.current;
@@ -476,6 +552,7 @@ export function SyslogView({
       return;
     }
     if (httpFilters) setHttpApplied(trimHttp(httpForm));
+    if (minutesFilter === 'custom') setAppliedRange({ ...rangeForm });
     setAppliedFilters({
       q: query.trim(),
       srcIp: srcIpFilter.trim(),
@@ -499,6 +576,7 @@ export function SyslogView({
     setSeverityFilter('all');
     setDeviceFilter('all');
     setMinutesFilter('15');
+    setRangeForm({ from: '', to: '' });
     setAppliedFilters({
       q: '',
       srcIp: '',
@@ -520,9 +598,16 @@ export function SyslogView({
     actionFilter !== appliedFilters.action ||
     severityFilter !== appliedFilters.severity ||
     deviceFilter !== appliedFilters.device ||
-    minutesFilter !== appliedFilters.minutes;
+    minutesFilter !== appliedFilters.minutes ||
+    (minutesFilter === 'custom' && (rangeForm.from !== appliedRange.from || rangeForm.to !== appliedRange.to));
 
   const periodLabel = (m: string) => {
+    if (m === 'custom') {
+      const f = (v: string) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '…');
+      return `${f(appliedRange.from)} → ${appliedRange.to ? f(appliedRange.to) : 'agora'}`;
+    }
+    if (m === '10080') return 'Últimos 7 dias';
+    if (m === '43200') return 'Últimos 30 dias';
     if (m === '15') return 'Últimos 15 min';
     if (m === '30') return 'Últimos 30 min';
     if (m === '60') return 'Última 1 hora';
@@ -916,8 +1001,38 @@ export function SyslogView({
             <option value="60">Última 1 hora</option>
             <option value="360">Últimas 6 horas</option>
             <option value="1440">Últimas 24 horas</option>
+            <option value="10080">Últimos 7 dias</option>
+            <option value="43200">Últimos 30 dias</option>
+            <option value="custom">Período personalizado…</option>
             <option value="0">Todo o histórico</option>
           </select>
+
+          {minutesFilter === 'custom' && (
+            <div className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[var(--fw-text-muted)]">
+              <label className="inline-flex items-center gap-1">
+                de
+                <input
+                  type="datetime-local"
+                  value={rangeForm.from}
+                  max={rangeForm.to || undefined}
+                  onChange={(e) => setRangeForm((r) => ({ ...r, from: e.target.value }))}
+                  aria-label="Início do período"
+                  className="px-2 py-1.5 font-mono border border-[var(--fw-border-strong)] rounded-md bg-white text-[var(--fw-text-body)]"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1">
+                até
+                <input
+                  type="datetime-local"
+                  value={rangeForm.to}
+                  min={rangeForm.from || undefined}
+                  onChange={(e) => setRangeForm((r) => ({ ...r, to: e.target.value }))}
+                  aria-label="Fim do período (vazio = agora)"
+                  className="px-2 py-1.5 font-mono border border-[var(--fw-border-strong)] rounded-md bg-white text-[var(--fw-text-body)]"
+                />
+              </label>
+            </div>
+          )}
 
           <button
             type="submit"
@@ -1111,10 +1226,32 @@ export function SyslogView({
 
       <div className="bg-white border border-[var(--fw-border)] rounded-lg overflow-hidden">
         <div className="px-4 py-2.5 border-b border-[var(--fw-border)] bg-[var(--fw-surface)] flex items-center justify-between text-xs text-[var(--fw-text-body)]">
-          <span className="tabular-nums">
-            Exibindo {events.length.toLocaleString('pt-BR')} de{' '}
-            {matched.toLocaleString('pt-BR')}
-            {matchedCapped ? '+' : ''} correspondências ({total.toLocaleString('pt-BR')} total)
+          <span className="tabular-nums inline-flex flex-wrap items-center gap-x-2">
+            {loading ? (
+              <>
+                <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-[var(--fw-accent-mid)]" aria-hidden="true" />
+                Buscando…
+                <button type="button" onClick={cancelSearch} className="font-semibold text-[var(--fw-accent-mid)] hover:underline">
+                  Cancelar
+                </button>
+              </>
+            ) : (
+              <>
+                <span>
+                  Exibindo {events.length.toLocaleString('pt-BR')} de{' '}
+                  {counting ? (
+                    <span className="text-[var(--fw-text-muted)]">{matched.toLocaleString('pt-BR')}+ (contando…)</span>
+                  ) : (
+                    <>
+                      {matched.toLocaleString('pt-BR')}
+                      {matchedCapped ? '+' : ''}
+                    </>
+                  )}{' '}
+                  correspondências ({total.toLocaleString('pt-BR')} total)
+                </span>
+                {elapsedMs !== null && <span className="text-[var(--fw-text-subtle)]">· {(elapsedMs / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} s</span>}
+              </>
+            )}
           </span>
           <span>Expurgo automático ativo · Porta UDP :{theme.defaultUdpPort} · Clique para expandir</span>
         </div>
@@ -1240,17 +1377,19 @@ export function SyslogView({
             );
           })()}
           <div>
-            {events.length < matched && (
+            {(nextCursor || events.length < matched) && (
               <div className="px-4 py-3 border-t border-[var(--fw-border)] flex justify-center">
                 <button
                   type="button"
                   disabled={loadingMore}
-                  onClick={() => void fetchLogs(events.length)}
+                  onClick={() => void fetchLogs(events.length, appliedFilters, httpApplied, nextCursor)}
                   className="px-4 py-1.5 text-xs font-medium text-[var(--fw-text-body)] bg-white border border-[var(--fw-border-strong)] rounded-md hover:bg-[var(--fw-bg)] disabled:opacity-50"
                 >
                   {loadingMore
                     ? 'Carregando...'
-                    : `Carregar mais ${Math.min(PAGE_SIZE, matched - events.length).toLocaleString('pt-BR')} (restam ${(matched - events.length).toLocaleString('pt-BR')})`}
+                    : matched > events.length && !counting
+                      ? `Carregar mais ${Math.min(PAGE_SIZE, matched - events.length).toLocaleString('pt-BR')} (restam ${matchedCapped ? 'mais de ' : ''}${(matched - events.length).toLocaleString('pt-BR')})`
+                      : `Carregar mais ${PAGE_SIZE}`}
                 </button>
               </div>
             )}

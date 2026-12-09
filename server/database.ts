@@ -83,8 +83,164 @@ export interface SyslogQuery {
   /** Filtros dos access logs do ALB (método, endpoint, host, target group, IP do target, status). */
   http?: HttpFilter;
   sinceIso?: string;
+  /** Fim do período (exclusivo), para buscas históricas com data de/até. */
+  untilIso?: string;
+  /** Paginação por cursor (mais rápida que OFFSET em páginas profundas): última linha da página anterior. */
+  cursor?: { at: string; id: string };
+  /** Não conta as correspondências (a tela pede a contagem à parte, sem travar a página). */
+  skipCount?: boolean;
   limit: number;
   offset: number;
+}
+
+/** Cursor opaco "instante|id" da última linha de uma página. */
+export function encodeSyslogCursor(at: string, id: string): string {
+  return Buffer.from(`${at}|${id}`).toString('base64url');
+}
+
+export function decodeSyslogCursor(raw: unknown): { at: string; id: string } | undefined {
+  if (typeof raw !== 'string' || !raw) return undefined;
+  try {
+    const text = Buffer.from(raw, 'base64url').toString('utf8');
+    const cut = text.indexOf('|');
+    if (cut <= 0) return undefined;
+    const at = text.slice(0, cut);
+    if (Number.isNaN(Date.parse(at))) return undefined;
+    return { at, id: text.slice(cut + 1) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Monta o WHERE da busca de syslogs. As primeiras `baseCount` condições são firewall, período e cursor. */
+export function buildSyslogWhere(siteId: string, q: Omit<SyslogQuery, 'limit' | 'offset'>): { where: string[]; params: unknown[]; baseCount: number } {
+  const where: string[] = ['site_id = $1'];
+  const params: unknown[] = [siteId];
+  const like = (raw: string) => `%${raw.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+  if (q.sinceIso) {
+    params.push(q.sinceIso);
+    where.push(`ingested_at >= $${params.length}`);
+  }
+  if (q.untilIso) {
+    params.push(q.untilIso);
+    where.push(`ingested_at < $${params.length}`);
+  }
+  if (q.cursor) {
+    params.push(q.cursor.at, q.cursor.id);
+    where.push(`(ingested_at, id) < ($${params.length - 1}::timestamptz, $${params.length})`);
+  }
+  const baseCount = where.length;
+
+  if (q.action && q.action !== 'all') {
+    if (q.action === 'blocked') {
+      where.push(`action IN ('drop', 'deny', 'reset')`);
+    } else {
+      params.push(q.action);
+      where.push(`action = $${params.length}`);
+    }
+  }
+  if (q.severity && q.severity !== 'all') {
+    params.push(q.severity);
+    where.push(`severity = $${params.length}`);
+  }
+  // Os filtros por dispositivo e IP leem o JSON (sem indice). Cada um ganha antes uma condicao
+  // NECESSARIA sobre search_text, que tem indice trigram: o banco estreita os candidatos pelo
+  // indice e so entao confere o campo exato. O resultado e identico, so muito mais barato.
+  if (q.device && q.device !== 'all') {
+    params.push(q.device);
+    const exact = params.length;
+    params.push(like(q.device));
+    where.push(`search_text LIKE $${params.length}`);
+    where.push(`(payload_json->>'firewallHost' = $${exact} OR payload_json->>'serialNumber' = $${exact})`);
+  }
+  if (q.search) {
+    params.push(like(q.search));
+    where.push(`search_text LIKE $${params.length}`);
+  }
+  if (q.srcIp) {
+    params.push(like(q.srcIp));
+    where.push(`search_text LIKE $${params.length}`);
+    where.push(`LOWER(COALESCE(payload_json->>'srcIp', '')) LIKE $${params.length}`);
+  }
+  if (q.dstIp) {
+    params.push(like(q.dstIp));
+    where.push(`search_text LIKE $${params.length}`);
+    where.push(`LOWER(COALESCE(payload_json->>'dstIp', '')) LIKE $${params.length}`);
+  }
+  if (q.category) {
+    params.push(q.category);
+    where.push(`payload_json->>'categoryName' = $${params.length}`);
+  }
+  if (q.http) {
+    const h = q.http;
+    const meta = (key: string) => `LOWER(COALESCE(payload_json#>>'{meta,${key}}', ''))`;
+    where.push(`payload_json#>>'{meta,method}' IS NOT NULL`);
+    if (h.methods.length) {
+      params.push(h.methods);
+      where.push(`payload_json#>>'{meta,method}' = ANY($${params.length}::text[])`);
+    }
+    if (h.host) {
+      params.push(like(h.host));
+      // o host faz parte da mensagem indexada: o índice trigram estreita antes de conferir o campo
+      where.push(`search_text LIKE $${params.length}`);
+      where.push(`${meta('host')} LIKE $${params.length}`);
+    }
+    if (h.endpoint) {
+      params.push(like(h.endpoint));
+      where.push(`(${meta('path')} LIKE $${params.length} OR ${meta('pathGroup')} LIKE $${params.length} OR ${meta('uri')} LIKE $${params.length} OR ${meta('uriGroup')} LIKE $${params.length})`);
+    }
+    if (h.targetGroup) {
+      params.push(like(h.targetGroup));
+      where.push(`${meta('targetGroup')} LIKE $${params.length}`);
+    }
+    if (h.targetIp) {
+      params.push(like(h.targetIp));
+      where.push(`${meta('targetIp')} LIKE $${params.length}`);
+    }
+    if (h.ruleId) {
+      params.push(like(h.ruleId));
+      where.push(`(${meta('ruleId')} LIKE $${params.length} OR ${meta('innerRule')} LIKE $${params.length})`);
+    }
+    if (h.webAcl) {
+      params.push(like(h.webAcl));
+      where.push(`${meta('webAcl')} LIKE $${params.length}`);
+    }
+    if (h.wafActions.length) {
+      params.push(h.wafActions);
+      where.push(`UPPER(COALESCE(payload_json#>>'{meta,wafAction}', '')) = ANY($${params.length}::text[])`);
+    }
+    if (h.statuses.length) {
+      const parts = h.statuses.map((s) => {
+        const isClass = s.endsWith('xx');
+        params.push(isClass ? `${s[0]}%` : s);
+        return isClass
+          ? `payload_json#>>'{meta,status}' LIKE $${params.length}`
+          : `payload_json#>>'{meta,status}' = $${params.length}`;
+      });
+      where.push(`(${parts.join(' OR ')})`);
+    }
+  }
+  if (q.dstPorts && q.dstPorts.length > 0) {
+    // Portas avulsas (até 6, sem intervalo): o texto indexado traz " <ip destino> <porta> <protocolo>",
+    // então " 443 " é condição NECESSÁRIA e o índice trigram estreita antes de ler o JSON.
+    const singles = q.dstPorts.filter(([from, to]) => from === to);
+    if (singles.length === q.dstPorts.length && singles.length <= 6) {
+      const ors = singles.map(([port]) => {
+        params.push(`% ${Math.trunc(port)} %`);
+        return `search_text LIKE $${params.length}`;
+      });
+      where.push(`(${ors.join(' OR ')})`);
+    }
+    const parts: string[] = [];
+    for (const [from, to] of q.dstPorts.slice(0, 20)) {
+      params.push(Math.trunc(from), Math.trunc(to));
+      parts.push(`(payload_json->>'dstPort')::int BETWEEN $${params.length - 1} AND $${params.length}`);
+    }
+    // só compara quando é número (evita erro de cast em registros sem porta)
+    where.push(`(payload_json->>'dstPort') ~ '^[0-9]{1,5}$' AND (${parts.join(' OR ')})`);
+  }
+  return { where, params, baseCount };
 }
 
 /** Instante usado para agrupar o evento por hora (ver resolveEventTimeMs no engine). */
@@ -1037,119 +1193,9 @@ export class PostgresStore {
   async querySyslogs(
     siteId: string,
     q: SyslogQuery
-  ): Promise<{ matched: number; matchedCapped: boolean; events: SyslogEvent[] }> {
+  ): Promise<{ matched: number | null; matchedCapped: boolean; events: SyslogEvent[]; nextCursor: string | null }> {
     const pool = this.getPool();
-    const where: string[] = ['site_id = $1'];
-    const params: unknown[] = [siteId];
-    const like = (raw: string) => `%${raw.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-
-    if (q.sinceIso) {
-      params.push(q.sinceIso);
-      where.push(`ingested_at >= $${params.length}`);
-    }
-    // Condicoes de base (firewall e periodo) ficam separadas das demais: o caminho rapido da pagina
-    // percorre o indice de tempo e aplica o resto como filtro.
-    const baseCount = where.length;
-
-    if (q.action && q.action !== 'all') {
-      if (q.action === 'blocked') {
-        where.push(`action IN ('drop', 'deny', 'reset')`);
-      } else {
-        params.push(q.action);
-        where.push(`action = $${params.length}`);
-      }
-    }
-    if (q.severity && q.severity !== 'all') {
-      params.push(q.severity);
-      where.push(`severity = $${params.length}`);
-    }
-    // Os filtros por dispositivo e IP leem o JSON (sem indice). Cada um ganha antes uma condicao
-    // NECESSARIA sobre search_text, que tem indice trigram: o banco estreita os candidatos pelo
-    // indice e so entao confere o campo exato. O resultado e identico, so muito mais barato.
-    if (q.device && q.device !== 'all') {
-      params.push(q.device);
-      const exact = params.length;
-      params.push(like(q.device));
-      where.push(`search_text LIKE $${params.length}`);
-      where.push(`(payload_json->>'firewallHost' = $${exact} OR payload_json->>'serialNumber' = $${exact})`);
-    }
-    if (q.search) {
-      params.push(like(q.search));
-      where.push(`search_text LIKE $${params.length}`);
-    }
-    if (q.srcIp) {
-      params.push(like(q.srcIp));
-      where.push(`search_text LIKE $${params.length}`);
-      where.push(`LOWER(COALESCE(payload_json->>'srcIp', '')) LIKE $${params.length}`);
-    }
-    if (q.dstIp) {
-      params.push(like(q.dstIp));
-      where.push(`search_text LIKE $${params.length}`);
-      where.push(`LOWER(COALESCE(payload_json->>'dstIp', '')) LIKE $${params.length}`);
-    }
-    if (q.category) {
-      params.push(q.category);
-      where.push(`payload_json->>'categoryName' = $${params.length}`);
-    }
-    if (q.http) {
-      const h = q.http;
-      const meta = (key: string) => `LOWER(COALESCE(payload_json#>>'{meta,${key}}', ''))`;
-      where.push(`payload_json#>>'{meta,method}' IS NOT NULL`);
-      if (h.methods.length) {
-        params.push(h.methods);
-        where.push(`payload_json#>>'{meta,method}' = ANY($${params.length}::text[])`);
-      }
-      if (h.host) {
-        params.push(like(h.host));
-        // o host faz parte da mensagem indexada: o índice trigram estreita antes de conferir o campo
-        where.push(`search_text LIKE $${params.length}`);
-        where.push(`${meta('host')} LIKE $${params.length}`);
-      }
-      if (h.endpoint) {
-        params.push(like(h.endpoint));
-        where.push(`(${meta('path')} LIKE $${params.length} OR ${meta('pathGroup')} LIKE $${params.length} OR ${meta('uri')} LIKE $${params.length} OR ${meta('uriGroup')} LIKE $${params.length})`);
-      }
-      if (h.targetGroup) {
-        params.push(like(h.targetGroup));
-        where.push(`${meta('targetGroup')} LIKE $${params.length}`);
-      }
-      if (h.targetIp) {
-        params.push(like(h.targetIp));
-        where.push(`${meta('targetIp')} LIKE $${params.length}`);
-      }
-      if (h.ruleId) {
-        params.push(like(h.ruleId));
-        where.push(`(${meta('ruleId')} LIKE $${params.length} OR ${meta('innerRule')} LIKE $${params.length})`);
-      }
-      if (h.webAcl) {
-        params.push(like(h.webAcl));
-        where.push(`${meta('webAcl')} LIKE $${params.length}`);
-      }
-      if (h.wafActions.length) {
-        params.push(h.wafActions);
-        where.push(`UPPER(COALESCE(payload_json#>>'{meta,wafAction}', '')) = ANY($${params.length}::text[])`);
-      }
-      if (h.statuses.length) {
-        const parts = h.statuses.map((s) => {
-          const isClass = s.endsWith('xx');
-          params.push(isClass ? `${s[0]}%` : s);
-          return isClass
-            ? `payload_json#>>'{meta,status}' LIKE $${params.length}`
-            : `payload_json#>>'{meta,status}' = $${params.length}`;
-        });
-        where.push(`(${parts.join(' OR ')})`);
-      }
-    }
-    if (q.dstPorts && q.dstPorts.length > 0) {
-      const parts: string[] = [];
-      for (const [from, to] of q.dstPorts.slice(0, 20)) {
-        params.push(Math.trunc(from), Math.trunc(to));
-        parts.push(`(payload_json->>'dstPort')::int BETWEEN $${params.length - 1} AND $${params.length}`);
-      }
-      // só compara quando é número (evita erro de cast em registros sem porta)
-      where.push(`(payload_json->>'dstPort') ~ '^[0-9]{1,5}$' AND (${parts.join(' OR ')})`);
-    }
-
+    const { where, params, baseCount } = buildSyslogWhere(siteId, q);
     const whereSql = where.join(' AND ');
     const timeoutMs = Math.max(1000, Number(process.env.SYSLOG_SEARCH_TIMEOUT_MS) || 20_000);
     const client = await pool.connect();
@@ -1157,16 +1203,22 @@ export class PostgresStore {
       await client.query('BEGIN');
       // Teto de tempo so desta consulta: uma busca pesada nao segura o disco de todo o sistema
       await client.query(`SET LOCAL statement_timeout = ${Math.floor(timeoutMs)}`);
-      // Conta no maximo CAP+1 linhas: contar milhoes de correspondencias so para exibir um numero
-      // custa uma leitura enorme em disco mecanico.
-      const countRes = await client.query<{ count: string }>(
-        `SELECT COUNT(*)::text AS count FROM (SELECT 1 FROM syslogs WHERE ${whereSql} LIMIT ${SYSLOG_COUNT_CAP + 1}) c`,
-        params
-      );
-      const counted = Number(countRes.rows[0]?.count || '0');
-      const pageParams = [...params, q.limit, q.offset];
+      // Contagem (até CAP+1) só quando pedida: a tela busca a página primeiro e conta à parte.
+      let counted: number | null = null;
+      if (!q.skipCount) {
+        const countRes = await client.query<{ count: string }>(
+          `SELECT COUNT(*)::text AS count FROM (SELECT 1 FROM syslogs WHERE ${whereSql} LIMIT ${SYSLOG_COUNT_CAP + 1}) c`,
+          params
+        );
+        counted = Number(countRes.rows[0]?.count || '0');
+      }
+      // Com cursor não há OFFSET: a página começa logo após a última linha vista (custo constante).
+      // Pede uma linha a mais que o limite só para saber se existe próxima página.
+      const pageParams = [...params, q.limit + 1, q.cursor ? 0 : q.offset];
       const pageTail = `LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
-      let rowsRes: { rows: Array<{ payload_json: SyslogEvent }> } | null = null;
+      const pageSql = `SELECT payload_json, ingested_at, id FROM syslogs WHERE ${whereSql} ORDER BY ingested_at DESC, id DESC ${pageTail}`;
+      type PageRow = { payload_json: SyslogEvent; ingested_at: Date; id: string };
+      let rowsRes: { rows: PageRow[] } | null = null;
 
       // Muitas correspondencias (filtro comum): percorrer o indice de tempo e parar ao juntar a pagina
       // e muito mais barato que varrer a tabela inteira e ordenar. O planejador subestima esses
@@ -1175,7 +1227,7 @@ export class PostgresStore {
       // (poucas correspondencias no trecho recente), o tempo curto estoura e cai no caminho padrao.
       // Poucas correspondencias: o indice de texto (trigram) e o caminho certo e o planejador o escolhe.
       let useFastPage = false;
-      if (where.length > baseCount && counted >= SYSLOG_FAST_PAGE_MIN_COUNT) {
+      if (where.length > baseCount && (counted === null || counted >= SYSLOG_FAST_PAGE_MIN_COUNT)) {
         // Sondagem barata: quantas das linhas mais recentes passam pelo filtro? Se for uma fracao
         // grande, a pagina enche logo no inicio do indice de tempo.
         const probe = await client.query<{ n: string }>(
@@ -1194,10 +1246,7 @@ export class PostgresStore {
           await client.query('SET LOCAL enable_seqscan = off');
           await client.query('SET LOCAL enable_bitmapscan = off');
           await client.query('SET LOCAL enable_sort = off');
-          rowsRes = await client.query<{ payload_json: SyslogEvent }>(
-            `SELECT payload_json FROM syslogs WHERE ${whereSql} ORDER BY ingested_at DESC ${pageTail}`,
-            pageParams
-          );
+          rowsRes = await client.query<PageRow>(pageSql, pageParams);
           await client.query('RELEASE SAVEPOINT fast_page');
           await client.query('SET LOCAL enable_seqscan = on');
           await client.query('SET LOCAL enable_bitmapscan = on');
@@ -1210,18 +1259,41 @@ export class PostgresStore {
           rowsRes = null;
         }
       }
-      if (!rowsRes) {
-        rowsRes = await client.query<{ payload_json: SyslogEvent }>(
-          `SELECT payload_json FROM syslogs WHERE ${whereSql} ORDER BY ingested_at DESC ${pageTail}`,
-          pageParams
-        );
-      }
+      if (!rowsRes) rowsRes = await client.query<PageRow>(pageSql, pageParams);
       await client.query('COMMIT');
+      const hasMore = rowsRes.rows.length > q.limit;
+      const rows = hasMore ? rowsRes.rows.slice(0, q.limit) : rowsRes.rows;
+      const last = rows[rows.length - 1];
       return {
-        matched: Math.min(counted, SYSLOG_COUNT_CAP),
-        matchedCapped: counted > SYSLOG_COUNT_CAP,
-        events: rowsRes.rows.map((r) => r.payload_json),
+        matched: counted === null ? null : Math.min(counted, SYSLOG_COUNT_CAP),
+        matchedCapped: counted !== null && counted > SYSLOG_COUNT_CAP,
+        events: rows.map((r) => r.payload_json),
+        nextCursor: hasMore && last ? encodeSyslogCursor(new Date(last.ingested_at).toISOString(), last.id) : null,
       };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if ((err as { code?: string }).code === '57014') throw new SyslogSearchTimeoutError(timeoutMs);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Só a contagem (até CAP+1) de uma busca, para a tela preencher depois de mostrar a página. */
+  async countSyslogs(siteId: string, q: Omit<SyslogQuery, 'limit' | 'offset' | 'cursor'>): Promise<{ matched: number; matchedCapped: boolean }> {
+    const { where, params } = buildSyslogWhere(siteId, q);
+    const timeoutMs = Math.max(1000, Number(process.env.SYSLOG_SEARCH_TIMEOUT_MS) || 20_000);
+    const client = await this.getPool().connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL statement_timeout = ${Math.floor(timeoutMs)}`);
+      const res = await client.query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM (SELECT 1 FROM syslogs WHERE ${where.join(' AND ')} LIMIT ${SYSLOG_COUNT_CAP + 1}) c`,
+        params
+      );
+      await client.query('COMMIT');
+      const counted = Number(res.rows[0]?.count || '0');
+      return { matched: Math.min(counted, SYSLOG_COUNT_CAP), matchedCapped: counted > SYSLOG_COUNT_CAP };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
       if ((err as { code?: string }).code === '57014') throw new SyslogSearchTimeoutError(timeoutMs);
