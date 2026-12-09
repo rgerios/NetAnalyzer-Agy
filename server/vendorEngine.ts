@@ -2200,8 +2200,8 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
           site.syslogs.length > 0 ? site.syslogs[site.syslogs.length - 1]?.ingestedAt : null;
         if (
           ip ||
-          (oldestInMemory && oldestInMemory > cutoffIso) ||
-          site.syslogs.length >= MEMORY_WINDOW
+          !oldestInMemory ||
+          oldestInMemory > cutoffIso
         ) {
           events = await pgStore.querySyslogsSince(site.id, cutoffIso, ip || undefined, 50_000);
         }

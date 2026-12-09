@@ -1278,7 +1278,7 @@ export function SyslogView({
               </span>
             </div>
             <p className="text-center text-xs text-[var(--fw-text-muted)]">
-              Consultando registros armazenados ({total.toLocaleString('pt-BR')} eventos no total). Aguarde...
+              Consultando registros armazenados{total > 0 ? ` (${total.toLocaleString('pt-BR')} eventos no total)` : ''}. Aguarde...
             </p>
             <div className="space-y-2 animate-pulse max-w-4xl mx-auto">
               {[1, 2, 3, 4, 5].map((n) => (

@@ -607,8 +607,12 @@ export function ActivityClock({ vendor, refreshToken, unit = 'conexões' }: { ve
 
   useEffect(() => {
     const ctrl = new AbortController();
-    const load = () =>
-      fetch(vendorApiUrl(vendor, `/behavior/hourly?minutes=${minutes}&tz=${new Date().getTimezoneOffset()}`), { signal: ctrl.signal })
+    let busy = false;
+    setData(null);
+    const load = () => {
+      if (busy || document.hidden) return;
+      busy = true;
+      return fetch(vendorApiUrl(vendor, `/behavior/hourly?minutes=${minutes}&tz=${new Date().getTimezoneOffset()}`), { signal: ctrl.signal })
         .then(async (res) => {
           if (!res.ok) throw new Error(String(res.status));
           setData((await res.json()) as BehaviorHourly);
@@ -616,7 +620,11 @@ export function ActivityClock({ vendor, refreshToken, unit = 'conexões' }: { ve
         })
         .catch((err) => {
           if ((err as Error).name !== 'AbortError') setError(true);
+        })
+        .finally(() => {
+          busy = false;
         });
+    };
     void load();
     const id = window.setInterval(load, 60_000);
     return () => {
@@ -659,7 +667,7 @@ export function ActivityClock({ vendor, refreshToken, unit = 'conexões' }: { ve
               </button>
             ))}
           </div>
-          <span className="text-[11px] text-[var(--fw-text-subtle)]">{data?.dataSource === 'database' ? 'banco' : 'memória'} · fuso do navegador</span>
+          <span className="text-[11px] text-[var(--fw-text-subtle)]">{data ? `${data.dataSource === 'database' ? 'banco' : 'memória'} · fuso do navegador` : 'carregando…'}</span>
         </div>
       </div>
       {error ? (
@@ -701,7 +709,7 @@ export function ActivityClock({ vendor, refreshToken, unit = 'conexões' }: { ve
               {sum > 0 ? `${String(shown.hour).padStart(2, '0')}h` : '—'}
             </text>
             <text x={c} y={c + 12} textAnchor="middle" fontSize={10} fill="var(--fw-text-muted)">
-              {sum > 0 ? fmt(shown.total) : 'sem dados'}
+              {sum > 0 ? fmt(shown.total) : data ? 'sem dados' : 'carregando…'}
             </text>
           </svg>
           <div className="min-w-48 flex-1 space-y-1.5 text-xs text-[var(--fw-text-body)]">
@@ -724,7 +732,7 @@ export function ActivityClock({ vendor, refreshToken, unit = 'conexões' }: { ve
                 </p>
               </>
             ) : (
-              <p className="text-[var(--fw-text-muted)]">Sem eventos no período selecionado.</p>
+              <p className="text-[var(--fw-text-muted)]">{data ? 'Sem eventos no período selecionado.' : 'Carregando a atividade por hora…'}</p>
             )}
           </div>
         </div>

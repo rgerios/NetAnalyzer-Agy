@@ -358,3 +358,102 @@ describe('busca de syslogs no PostgreSQL', { skip: !URL }, () => {
     }
   });
 });
+
+describe('resumo por hora das conexões (syslog_flow_hourly)', { skip: !URL }, () => {
+  const FSITE = 'it-flow-site';
+  let store: PostgresStore;
+  let pool: pg.Pool;
+
+  const flow = (id: string, src: string, dst: string, port: number, action: SyslogEvent['action'], ageMs: number, bytes = 10): SyslogEvent => ({
+    ...ev(id, action, 'info', ageMs),
+    srcIp: src,
+    dstIp: dst,
+    dstPort: port,
+    bytesSent: bytes,
+    bytesRcvd: bytes,
+  });
+
+  const norm = (groups: Array<{ src: string; dst: string; proto: string; port: string; blocked: boolean; c: number; bytes: number }>) =>
+    groups
+      .map((g) => `${g.src}|${g.dst}|${g.proto}|${g.port}|${g.blocked}|${g.c}|${g.bytes}`)
+      .sort();
+
+  before(async () => {
+    store = new PostgresStore(URL);
+    await store.init();
+    pool = new pg.Pool({ connectionString: URL });
+    await pool.query('DELETE FROM sites WHERE id = $1', [FSITE]);
+    await pool.query(
+      `INSERT INTO sites (id, vendor, name, connection_json, appliance_json, telemetry_json, alert_settings_json, created_at, updated_at)
+       VALUES ($1, 'sonicwall', 'Teste flow', '{}', '{}', '{}', '{}', now(), now())`,
+      [FSITE]
+    );
+  });
+
+  after(async () => {
+    await pool.query('DELETE FROM sites WHERE id = $1', [FSITE]);
+    await pool.end();
+    await store.close();
+  });
+
+  it('logs antigos (backfill) + ingestão ao vivo dão o mesmo resultado da agregação crua', async () => {
+    // "antigos": gravados direto na tabela, antes do resumo existir
+    await pool.query(
+      `INSERT INTO syslogs (site_id, vendor, id, ingested_at, event_at, event_timestamp, priority, action, severity, search_text, payload_json)
+       SELECT $1, 'sonicwall', 'old-' || g, now() - make_interval(hours => 2 + g % 20), now() - make_interval(hours => 2 + g % 20), 'x', 6,
+              CASE WHEN g % 3 = 0 THEN 'drop' ELSE 'allow' END, 'info', 'x',
+              jsonb_build_object('srcIp', '10.0.0.' || (g % 4), 'dstIp', '1.1.1.' || (g % 5), 'dstPort', (g % 2) * 443 + 53,
+                                 'protocol', 'tcp/https', 'bytesSent', g, 'bytesRcvd', 'x', 'srcZone', 'BR')
+       FROM generate_series(1, 400) g`,
+      [FSITE]
+    );
+    assert.equal(await store.aggregateBehaviorRollup(FSITE, new Date(0).toISOString()), null, 'sem backfill não deve responder');
+    // ao vivo: entra pela ingestão normal (inclui um 'system' e um sem destino, que não contam)
+    await store.insertSyslogs(
+      FSITE,
+      'sonicwall',
+      [
+        flow('live-1', '10.0.0.1', '1.1.1.1', 443, 'allow', 60_000, 5),
+        flow('live-2', '10.0.0.1', '1.1.1.1', 443, 'allow', 50_000, 5),
+        flow('live-3', '10.0.0.9', '9.9.9.9', 22, 'deny', 40_000, 7),
+        { ...flow('live-4', '10.0.0.9', '9.9.9.9', 22, 'system', 30_000), action: 'system' },
+        { ...flow('live-5', '10.0.0.9', '', 22, 'allow', 20_000), dstIp: '' },
+      ],
+      resolveTime
+    );
+    // duplicado não pode somar de novo
+    await store.insertSyslogs(FSITE, 'sonicwall', [flow('live-1', '10.0.0.1', '1.1.1.1', 443, 'allow', 60_000, 5)], resolveTime);
+
+    await store.backfillFlowRollup();
+    const since = new Date(0).toISOString();
+    const rolled = await store.aggregateBehaviorRollup(FSITE, since);
+    assert.ok(rolled, 'resumo deveria estar pronto após o backfill');
+    const raw = await store.aggregateBehavior(FSITE, since);
+    assert.deepEqual(norm(rolled.groups), norm(raw.groups));
+    assert.equal(rolled.groups.reduce((n, g) => n + g.c, 0), 403);
+
+    // backfill de novo não duplica
+    await store.backfillFlowRollup();
+    const again = await store.aggregateBehaviorRollup(FSITE, since);
+    assert.deepEqual(norm(again!.groups), norm(raw.groups));
+  });
+
+  it('relógio por hora a partir dos contadores bate com a contagem crua', async () => {
+    await store.backfillSyslogStats(FSITE);
+    const since = new Date(Date.now() - 24 * HOUR).toISOString();
+    const fast = await store.hourOfDayFromCounters(FSITE, since, 180);
+    assert.ok(fast);
+    const total = (fast ?? []).reduce((n, h) => n + h.total, 0);
+    const r = await pool.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM syslogs WHERE site_id = $1 AND event_at >= date_trunc('hour', $2::timestamptz)`,
+      [FSITE, since]
+    );
+    assert.equal(total, Number(r.rows[0].n));
+  });
+
+  it('apagar os syslogs limpa o resumo', async () => {
+    await store.deleteSyslogs(FSITE);
+    const rolled = await store.aggregateBehaviorRollup(FSITE, new Date(0).toISOString());
+    assert.deepEqual(rolled?.groups, []);
+  });
+});

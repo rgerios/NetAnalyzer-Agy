@@ -36,6 +36,27 @@ export function maxStaleMs(ttlMs: number): number {
  * Cache em memória com renovação em segundo plano (stale-while-revalidate) para agregações
  * pesadas no banco (Behavior, Radares e painéis AWS).
  */
+/**
+ * Limita quantas agregações pesadas rodam ao mesmo tempo no banco. Sem isso, Hoje + Behavior +
+ * relógio + polling ocupavam todas as conexões do pool e até a lista de syslogs e o login esperavam.
+ */
+export function createLimiter(max: number) {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async function limit<T>(fn: () => Promise<T>): Promise<T> {
+    if (active >= max) await new Promise<void>((resolve) => queue.push(resolve));
+    active += 1;
+    try {
+      return await fn();
+    } finally {
+      active -= 1;
+      queue.shift()?.();
+    }
+  };
+}
+
+const heavyAggregates = createLimiter(Math.max(1, Number(process.env.AGGREGATE_CONCURRENCY) || 2));
+
 export function createAggregateCache(flushPendingInserts: () => Promise<void>) {
   const aggCache = new Map<string, { at: number; data: unknown }>();
   const aggPending = new Map<string, Promise<{ at: number; data: unknown }>>();
@@ -50,9 +71,11 @@ export function createAggregateCache(flushPendingInserts: () => Promise<void>) {
       if (running) return running;
       const p = (async () => {
         await flushPendingInserts();
-        const data = await load();
+        const data = await heavyAggregates(load);
         const entry = { at: Date.now(), data: data as unknown };
-        if (!data.timedOut) {
+        // Resultado que estourou o tempo também fica guardado (pelo TTL): sem isso cada polling
+        // relançava a mesma consulta de 60 s e o banco nunca respirava.
+        {
           aggCache.set(key, entry);
           while (aggCache.size > 12) {
             const oldest = [...aggCache.entries()].sort((x, y) => x[1].at - y[1].at)[0];

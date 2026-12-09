@@ -60,6 +60,27 @@ const SYSLOG_PROBE_ROWS = 10_000;
 const SYSLOG_PROBE_MIN_MATCHES = 100;
 const SYSLOG_FAST_PAGE_TIMEOUT_MS = 3000;
 
+// ---- Resumo por hora das conexões (syslog_flow_hourly). Mesmas expressões da agregação crua do
+// Behavior (dbAggregations.aggregateBehaviorDb), aplicadas às linhas recém-inseridas ou ao backfill.
+const FLOW_NUM = (key: string) =>
+  `(CASE WHEN payload_json->>'${key}' ~ '^[0-9]{1,18}$' THEN (payload_json->>'${key}')::bigint ELSE 0 END)`;
+const FLOW_SELECT = `date_trunc('hour', event_at) AS b,
+       COALESCE(payload_json->>'srcIp', '') AS src,
+       payload_json->>'dstIp' AS dst,
+       split_part(COALESCE(payload_json->>'protocol', ''), '/', 1) AS proto,
+       COALESCE(payload_json->>'dstPort', '') AS port,
+       (action IN ('drop','deny','reset')) AS blk,
+       count(*)::bigint AS c,
+       sum(${FLOW_NUM('bytesSent')} + ${FLOW_NUM('bytesRcvd')})::bigint AS bytes,
+       max(event_at) AS last_at,
+       max(NULLIF(NULLIF(payload_json->>'srcZone', '-'), '')) FILTER (WHERE length(payload_json->>'srcZone') = 2) AS zone`;
+const FLOW_WHERE = `action <> 'system' AND COALESCE(payload_json->>'dstIp', '') NOT IN ('', '-')`;
+const FLOW_UPSERT = `ON CONFLICT (site_id, bucket, src, dst, proto, port, blocked) DO UPDATE SET
+               c = syslog_flow_hourly.c + EXCLUDED.c,
+               bytes = syslog_flow_hourly.bytes + EXCLUDED.bytes,
+               last_at = GREATEST(syslog_flow_hourly.last_at, EXCLUDED.last_at),
+               zone = COALESCE(EXCLUDED.zone, syslog_flow_hourly.zone)`;
+
 export class SyslogSearchTimeoutError extends Error {
   readonly timeoutMs: number;
   constructor(timeoutMs: number) {
@@ -257,6 +278,9 @@ const REDACT_MARKER = 'aws_secrets_redacted_v1';
 
 export class PostgresStore {
   private pool: Pool | null = null;
+  private flowLive = new Map<string, { at: number; liveFrom: string; done: boolean }>();
+  private flowReadyCache = new Map<string, { at: number; ready: boolean }>();
+  private flowBackfillRunning = false;
   private enabled = false;
 
   constructor(connectionString?: string) {
@@ -320,6 +344,8 @@ export class PostgresStore {
     }
 
     console.log('[PostgreSQL] Conectado e schema multi-vendor verificado com sucesso.');
+    // Resumo de conexões dos logs já gravados: em segundo plano, sem atrasar a subida
+    setTimeout(() => void this.backfillFlowRollup().catch(() => undefined), 15_000).unref?.();
   }
 
   private async ensureSchema(pool: PoolClient): Promise<void> {
@@ -447,6 +473,31 @@ export class PostgresStore {
         PRIMARY KEY (site_id, bucket)
       );
 
+      -- Resumo por hora das conexões (origem, destino, protocolo, porta, bloqueada): o Behavior de
+      -- 24h/7d/30d lê daqui em vez de agrupar milhões de linhas de JSON a cada consulta.
+      CREATE TABLE IF NOT EXISTS syslog_flow_hourly (
+        site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+        bucket TIMESTAMPTZ NOT NULL,
+        src TEXT NOT NULL,
+        dst TEXT NOT NULL,
+        proto TEXT NOT NULL,
+        port TEXT NOT NULL,
+        blocked BOOLEAN NOT NULL,
+        c BIGINT NOT NULL DEFAULT 0,
+        bytes BIGINT NOT NULL DEFAULT 0,
+        last_at TIMESTAMPTZ,
+        zone TEXT,
+        PRIMARY KEY (site_id, bucket, src, dst, proto, port, blocked)
+      );
+
+      -- live_from: a partir de quando a ingestão alimenta o resumo; backfill_done: linhas anteriores já somadas
+      CREATE TABLE IF NOT EXISTS syslog_flow_state (
+        site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
+        live_from TIMESTAMPTZ NOT NULL,
+        backfill_done BOOLEAN NOT NULL DEFAULT false,
+        backfill_cursor TIMESTAMPTZ
+      );
+
       CREATE TABLE IF NOT EXISTS syslog_stats_state (
         site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
         ready_at TIMESTAMPTZ NOT NULL
@@ -475,6 +526,7 @@ export class PostgresStore {
       -- (sem reescrever indice).
       ALTER TABLE syslog_counters SET (fillfactor = 70);
       ALTER TABLE syslog_hourly SET (fillfactor = 70);
+      ALTER TABLE syslog_flow_hourly SET (fillfactor = 80);
     `);
 
     // Índice trigram acelera a busca textual em milhões de linhas. Requer a extensão
@@ -995,6 +1047,7 @@ export class PostgresStore {
   ): Promise<void> {
     if (!this.isEnabled() || events.length === 0) return;
     const pool = this.getPool();
+    const flowState = await this.ensureFlowLive(siteId);
     const chunkSize = 500;
     for (let i = 0; i < events.length; i += chunkSize) {
       const chunk = events.slice(i, i + chunkSize);
@@ -1027,7 +1080,7 @@ export class PostgresStore {
              INSERT INTO syslogs (site_id, vendor, id, ingested_at, event_at, event_timestamp, priority, action, severity, search_text, payload_json)
              VALUES ${placeholders.join(', ')}
              ON CONFLICT (site_id, id) DO NOTHING
-             RETURNING action, severity, event_at
+             RETURNING action, severity, event_at, ingested_at, payload_json
            ), c AS (
              SELECT action, severity, COUNT(*) AS n FROM ins GROUP BY 1, 2
            ), uc AS (
@@ -1041,9 +1094,21 @@ export class PostgresStore {
                     COUNT(*) FILTER (WHERE action = 'allow') AS allow,
                     COUNT(*) FILTER (WHERE action IN ('drop', 'deny', 'reset')) AS blocked
              FROM ins WHERE event_at IS NOT NULL GROUP BY 1
+           ), fl AS (
+             SELECT ${FLOW_SELECT}
+               FROM ins
+              WHERE event_at IS NOT NULL AND ${FLOW_WHERE}
+                AND ($${values.length + 1}::boolean OR ingested_at >= $${values.length + 2}::timestamptz)
+              GROUP BY 1, 2, 3, 4, 5, 6
+           ), uf AS (
+             INSERT INTO syslog_flow_hourly (site_id, bucket, src, dst, proto, port, blocked, c, bytes, last_at, zone)
+             SELECT $1::text, b, src, dst, proto, port, blk, c, bytes, last_at, zone FROM fl
+              ORDER BY b, src, dst, proto, port, blk
+             ${FLOW_UPSERT}
+             RETURNING 1
            )
            SELECT COALESCE(json_agg(h), '[]'::json) AS hourly FROM h`,
-          values
+          [...values, flowState.done, flowState.liveFrom]
         );
         await this.applyHourly(client, siteId, res.rows[0]?.hourly ?? [], 1);
       });
@@ -1110,7 +1175,14 @@ export class PostgresStore {
       await client.query('DELETE FROM syslogs WHERE site_id = $1', [siteId]);
       await client.query('DELETE FROM syslog_counters WHERE site_id = $1', [siteId]);
       await client.query('DELETE FROM syslog_hourly WHERE site_id = $1', [siteId]);
+      await client.query('DELETE FROM syslog_flow_hourly WHERE site_id = $1', [siteId]);
+      await client.query(
+        `UPDATE syslog_flow_state SET live_from = now(), backfill_done = true WHERE site_id = $1`,
+        [siteId]
+      );
       await client.query('COMMIT');
+      this.flowLive.delete(siteId);
+      this.flowReadyCache.delete(siteId);
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
       throw err;
@@ -1141,6 +1213,18 @@ export class PostgresStore {
       `DELETE FROM syslog_hourly WHERE site_id = $1 AND bucket < now() - interval '100 hours'`,
       [siteId]
     );
+    // Resumo de conexões acompanha a retenção dos logs (horas totalmente fora do corte)
+    const oldest = await pool.query<{ t: Date | null }>(
+      'SELECT ingested_at AS t FROM syslogs WHERE site_id = $1 ORDER BY ingested_at ASC LIMIT 1',
+      [siteId]
+    );
+    const edgeMs = oldest.rows[0]?.t ? new Date(oldest.rows[0].t).getTime() : Date.parse(cutoffIso);
+    if (Number.isFinite(edgeMs)) {
+      await pool.query(
+        `DELETE FROM syslog_flow_hourly WHERE site_id = $1 AND bucket < date_trunc('hour', $2::timestamptz)`,
+        [siteId, new Date(edgeMs).toISOString()]
+      );
+    }
     return purged;
   }
 
@@ -1371,6 +1455,201 @@ export class PostgresStore {
   /** Atividade por hora do dia para o relógio do Behavior (null se estourou o tempo). */
   async aggregateHourOfDay(siteId: string, sinceIso: string, tzOffsetMin: number) {
     return aggregateHourOfDayDb(this.getPool(), siteId, sinceIso, tzOffsetMin);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Resumo por hora das conexões (syslog_flow_hourly)
+  // ---------------------------------------------------------------------------
+
+  /** Marca, uma vez por firewall, o instante em que a ingestão passou a alimentar o resumo. */
+  /**
+   * Enquanto o backfill não termina, a ingestão só soma ao resumo os eventos com ingested_at >= live_from;
+   * os anteriores (chegando atrasados) ficam para o backfill. Assim nenhum evento é contado duas vezes.
+   */
+  private async ensureFlowLive(siteId: string): Promise<{ liveFrom: string; done: boolean }> {
+    const hit = this.flowLive.get(siteId);
+    if (hit && (hit.done || Date.now() - hit.at < 30_000)) return hit;
+    const pool = this.getPool();
+    await pool.query(
+      `INSERT INTO syslog_flow_state (site_id, live_from) VALUES ($1, now()) ON CONFLICT (site_id) DO NOTHING`,
+      [siteId]
+    );
+    const r = await pool.query<{ live_from: Date; backfill_done: boolean }>(
+      'SELECT live_from, backfill_done FROM syslog_flow_state WHERE site_id = $1',
+      [siteId]
+    );
+    const state = {
+      at: Date.now(),
+      liveFrom: new Date(r.rows[0]?.live_from ?? Date.now()).toISOString(),
+      done: Boolean(r.rows[0]?.backfill_done),
+    };
+    this.flowLive.set(siteId, state);
+    return state;
+  }
+
+  /** O resumo cobre todos os logs gravados deste firewall (backfill concluído)? Cache de 30 s. */
+  async flowRollupReady(siteId: string): Promise<boolean> {
+    if (!this.isEnabled()) return false;
+    const hit = this.flowReadyCache.get(siteId);
+    if (hit && (hit.ready || Date.now() - hit.at < 30_000)) return hit.ready;
+    const r = await this.getPool().query<{ backfill_done: boolean }>(
+      'SELECT backfill_done FROM syslog_flow_state WHERE site_id = $1',
+      [siteId]
+    );
+    const ready = Boolean(r.rows[0]?.backfill_done);
+    this.flowReadyCache.set(siteId, { at: Date.now(), ready });
+    return ready;
+  }
+
+  /**
+   * Soma ao resumo, hora a hora (do mais novo ao mais antigo), os logs gravados antes de live_from.
+   * Um backend por vez (advisory lock), uma hora por comando e uma pausa entre elas: não disputa o
+   * banco com a ingestão nem com as telas. Retoma de onde parou se o processo reiniciar.
+   */
+  async backfillFlowRollup(): Promise<void> {
+    if (!this.isEnabled() || this.flowBackfillRunning) return;
+    this.flowBackfillRunning = true;
+    const pool = this.getPool();
+    let lock: PoolClient;
+    try {
+      lock = await pool.connect();
+    } catch {
+      this.flowBackfillRunning = false;
+      return;
+    }
+    let locked = false;
+    try {
+      const got = await lock.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(727003) AS ok');
+      locked = Boolean(got.rows[0]?.ok);
+      if (!locked) return;
+      await pool.query(
+        `INSERT INTO syslog_flow_state (site_id, live_from)
+         SELECT id, now() FROM sites ON CONFLICT (site_id) DO NOTHING`
+      );
+      const pending = await pool.query<{ site_id: string; live_from: Date; backfill_cursor: Date | null }>(
+        'SELECT site_id, live_from, backfill_cursor FROM syslog_flow_state WHERE NOT backfill_done'
+      );
+      for (const row of pending.rows) {
+        const siteId = row.site_id;
+        const oldestRes = await pool.query<{ t: Date | null }>(
+          'SELECT ingested_at AS t FROM syslogs WHERE site_id = $1 ORDER BY ingested_at ASC LIMIT 1',
+          [siteId]
+        );
+        const oldestMs = oldestRes.rows[0]?.t ? new Date(oldestRes.rows[0].t).getTime() : null;
+        let upper = new Date(row.backfill_cursor ?? row.live_from).getTime();
+        const started = Date.now();
+        while (oldestMs !== null && upper > oldestMs) {
+          const lower = Math.max(oldestMs, upper - 3_600_000);
+          const upperIso = new Date(upper).toISOString();
+          await this.withTransaction(async (client) => {
+            await client.query('SET LOCAL statement_timeout = 300000');
+            await client.query(
+              `WITH fl AS (
+                 SELECT ${FLOW_SELECT}
+                   FROM syslogs
+                  WHERE site_id = $1 AND ingested_at >= $2 AND ingested_at < $3
+                    AND event_at IS NOT NULL AND ${FLOW_WHERE}
+                  GROUP BY 1, 2, 3, 4, 5, 6
+               )
+               INSERT INTO syslog_flow_hourly (site_id, bucket, src, dst, proto, port, blocked, c, bytes, last_at, zone)
+               SELECT $1::text, b, src, dst, proto, port, blk, c, bytes, last_at, zone FROM fl
+                ORDER BY b, src, dst, proto, port, blk
+               ${FLOW_UPSERT}`,
+              [siteId, new Date(lower).toISOString(), upperIso]
+            );
+            await client.query('UPDATE syslog_flow_state SET backfill_cursor = $2 WHERE site_id = $1', [
+              siteId,
+              new Date(lower).toISOString(),
+            ]);
+          });
+          upper = lower;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        await pool.query('UPDATE syslog_flow_state SET backfill_done = true WHERE site_id = $1', [siteId]);
+        this.flowReadyCache.delete(siteId);
+        this.flowLive.delete(siteId);
+        console.log(
+          `[PostgreSQL] Resumo de conexões pronto para ${siteId} (${Math.round((Date.now() - started) / 1000)} s).`
+        );
+      }
+    } catch (err) {
+      console.warn('[PostgreSQL] Backfill do resumo de conexões interrompido:', err instanceof Error ? err.message : err);
+    } finally {
+      if (locked) await lock.query('SELECT pg_advisory_unlock(727003)').catch(() => undefined);
+      lock.release();
+      this.flowBackfillRunning = false;
+    }
+  }
+
+  /**
+   * Conexões agregadas do resumo por hora (mesmo formato de aggregateBehavior). A primeira hora entra
+   * inteira (granularidade de 1 h). null se o resumo ainda não cobre este firewall.
+   */
+  async aggregateBehaviorRollup(siteId: string, sinceIso: string, groupLimit = 100_000) {
+    if (!(await this.flowRollupReady(siteId))) return null;
+    const client = await this.getPool().connect();
+    try {
+      await client.query('BEGIN READ ONLY');
+      await client.query('SET LOCAL statement_timeout = 30000');
+      const res = await client.query(
+        `SELECT src, dst, proto, port, blocked, sum(c)::bigint AS c, sum(bytes)::bigint AS bytes,
+                max(last_at) AS last, max(zone) AS zone
+           FROM syslog_flow_hourly
+          WHERE site_id = $1 AND bucket >= date_trunc('hour', $2::timestamptz)
+          GROUP BY 1, 2, 3, 4, 5 ORDER BY c DESC LIMIT $3`,
+        [siteId, sinceIso, groupLimit + 1]
+      );
+      await client.query('COMMIT');
+      return {
+        groups: res.rows.slice(0, groupLimit).map((r) => ({
+          src: String(r.src),
+          dst: String(r.dst),
+          proto: String(r.proto || ''),
+          port: String(r.port || ''),
+          blocked: Boolean(r.blocked),
+          c: Number(r.c),
+          bytes: Number(r.bytes ?? 0),
+          last: r.last ? new Date(r.last).toISOString() : null,
+          zone: r.zone ? String(r.zone) : undefined,
+        })),
+        capped: res.rows.length > groupLimit,
+        timedOut: false,
+      };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if ((err as { code?: string }).code === '57014') return { groups: [], capped: false, timedOut: true };
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Atividade por hora do dia a partir de syslog_hourly (contadores já mantidos na ingestão).
+   * null se os contadores não estão prontos ou o período passa da janela que eles guardam (~4 dias)
+   * e ainda há logs mais antigos que isso.
+   */
+  async hourOfDayFromCounters(siteId: string, sinceIso: string, tzOffsetMin: number) {
+    const pool = this.getPool();
+    const ready = await pool.query('SELECT 1 FROM syslog_stats_state WHERE site_id = $1', [siteId]);
+    if (ready.rows.length === 0) return null;
+    const limitMs = Date.now() - 96 * 3_600_000;
+    if (Date.parse(sinceIso) < limitMs) {
+      const oldest = await pool.query<{ t: Date | null }>(
+        'SELECT ingested_at AS t FROM syslogs WHERE site_id = $1 ORDER BY ingested_at ASC LIMIT 1',
+        [siteId]
+      );
+      const t = oldest.rows[0]?.t ? new Date(oldest.rows[0].t).getTime() : null;
+      if (t !== null && t < limitMs) return null;
+    }
+    const res = await pool.query<{ h: number; total: string; blocked: string }>(
+      `SELECT extract(hour FROM (bucket AT TIME ZONE 'UTC') - make_interval(mins => $3::int))::int AS h,
+              sum(GREATEST(total, 0))::text AS total, sum(GREATEST(blocked, 0))::text AS blocked
+         FROM syslog_hourly WHERE site_id = $1 AND bucket >= date_trunc('hour', $2::timestamptz)
+        GROUP BY 1`,
+      [siteId, sinceIso, Math.round(tzOffsetMin)]
+    );
+    return res.rows.map((r) => ({ hour: Number(r.h), total: Number(r.total), blocked: Number(r.blocked) }));
   }
 
   /** Conexões agregadas para os radares de Destinos e Origens. */

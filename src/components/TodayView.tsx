@@ -58,17 +58,31 @@ function whenLabel(iso: string): string {
 /** Tela "Hoje": o resumo do dia, pendências, ameaças e a linha do tempo de incidentes. */
 export function TodayView({ vendor, overview, username, refreshToken, onInvestigate, onAskAi, onNavigate }: TodayViewProps) {
   const [report, setReport] = useState<BehaviorReport | null>(null);
+  const [reportFailed, setReportFailed] = useState(false);
   const [alerts, setAlerts] = useState<{ active: OverviewAlert[]; history: AlertRecord[] } | null>(null);
   const [filter, setFilter] = useState<string>('all');
   const [question, setQuestion] = useState('');
 
   useEffect(() => {
     const ctrl = new AbortController();
+    let busy = false;
     const load = () => {
-      fetch(vendorApiUrl(vendor, '/behavior?minutes=1440'), { signal: ctrl.signal })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => d && setReport(d as BehaviorReport))
-        .catch(() => undefined);
+      if (document.hidden) return;
+      if (!busy) {
+        busy = true;
+        fetch(vendorApiUrl(vendor, '/behavior?minutes=1440'), { signal: ctrl.signal })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d) setReport(d as BehaviorReport);
+            else setReportFailed(true);
+          })
+          .catch((err) => {
+            if ((err as Error).name !== 'AbortError') setReportFailed(true);
+          })
+          .finally(() => {
+            busy = false;
+          });
+      }
       fetch(vendorApiUrl(vendor, '/alerts?limit=60'), { signal: ctrl.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => d && setAlerts(d as { active: OverviewAlert[]; history: AlertRecord[] }))
@@ -178,14 +192,14 @@ export function TodayView({ vendor, overview, username, refreshToken, onInvestig
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
           { label: 'Alertas abertos', value: active.length, hint: critical ? `${critical} críticos` : 'nenhum crítico', color: critical ? '#f87171' : '#34d399', go: 'overview' as const },
-          { label: 'Bloqueios (24 h)', value: t?.blocked ?? 0, hint: t && t.connections ? `${Math.round((t.blocked / t.connections) * 100)}% das conexões externas` : '—', color: '#fbbf24', go: 'behavior' as const },
-          { label: 'IPs em ameaça', value: newThreats.length, hint: 'blacklist, botnet ou Tor', color: newThreats.length ? '#f87171' : '#34d399', go: 'behavior' as const },
-          { label: 'Risco do dia', value: risk.score, hint: risk.level, color: risk.color, go: 'behavior' as const },
-        ].map((k) => (
+          { label: 'Bloqueios (24 h)', value: t?.blocked ?? 0, hint: t && t.connections ? `${Math.round((t.blocked / t.connections) * 100)}% das conexões externas` : '—', color: '#fbbf24', go: 'behavior' as const, pending: !report },
+          { label: 'IPs em ameaça', value: newThreats.length, hint: 'blacklist, botnet ou Tor', color: newThreats.length ? '#f87171' : '#34d399', go: 'behavior' as const, pending: !report },
+          { label: 'Risco do dia', value: risk.score, hint: risk.level, color: risk.color, go: 'behavior' as const, pending: !report },
+        ].map((k) => ('pending' in k && k.pending ? { ...k, color: 'var(--fw-text-faint)', hint: reportFailed ? 'indisponível agora' : 'calculando…' } : k)).map((k) => (
           <button key={k.label} type="button" onClick={() => onNavigate(k.go)} className="glass-card overflow-hidden p-3 text-left transition-transform hover:-translate-y-0.5" style={{ ['--glow' as string]: k.color }}>
             <p className="eyebrow">{k.label}</p>
             <p className="mt-1 text-2xl font-semibold tabular-nums" style={{ color: k.color }}>
-              {fmt(k.value)}
+              {'pending' in k && k.pending ? '…' : fmt(k.value)}
             </p>
             <p className="text-[11px] text-[var(--fw-text-subtle)]">{k.hint}</p>
           </button>

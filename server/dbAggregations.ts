@@ -45,7 +45,7 @@ export async function aggregateAccessDb(
     timeoutOverrideMs === 0
       ? 0
       : Math.max(5000, timeoutOverrideMs ?? (Number(process.env.REPORT_QUERY_TIMEOUT_MS) || 60_000));
-  const bytes = (key: string) => `COALESCE(NULLIF(payload_json->>'${key}', '')::numeric, 0)`;
+  const bytes = (key: string) => `(CASE WHEN payload_json->>'${key}' ~ '^[0-9]{1,18}(\\.[0-9]+)?$' THEN (payload_json->>'${key}')::numeric ELSE 0 END)`;
   const base = `site_id = $1 AND event_at >= $2 AND action <> 'system'`;
   const client = await pool.connect();
   try {
@@ -140,7 +140,7 @@ export async function aggregateBehaviorDb(
       Number(process.env.REPORT_QUERY_TIMEOUT_MS) ||
       60_000
   );
-  const bytes = (key: string) => `COALESCE(NULLIF(payload_json->>'${key}', '')::numeric, 0)`;
+  const bytes = (key: string) => `(CASE WHEN payload_json->>'${key}' ~ '^[0-9]{1,18}(\\.[0-9]+)?$' THEN (payload_json->>'${key}')::numeric ELSE 0 END)`;
   const client = await pool.connect();
   try {
     await client.query('BEGIN READ ONLY');
@@ -221,7 +221,7 @@ export async function aggregateRadarDb(
       Number(process.env.REPORT_QUERY_TIMEOUT_MS) ||
       60_000
   );
-  const bytes = (key: string) => `COALESCE(NULLIF(payload_json->>'${key}', '')::numeric, 0)`;
+  const bytes = (key: string) => `(CASE WHEN payload_json->>'${key}' ~ '^[0-9]{1,18}(\\.[0-9]+)?$' THEN (payload_json->>'${key}')::numeric ELSE 0 END)`;
   const params: unknown[] = [siteId, sinceIso];
   let srcFilter = '';
   if (options.srcLike) {
@@ -347,7 +347,7 @@ export async function aggregateHttpInsightsDb(
     Array.from({ length: 8 }, (_, i) => Number(r[`${prefix}${i}`] ?? 0));
   const text = (key: string) => `COALESCE(m."${key}", '') AS "${key}"`;
   const num = (key: string) => `COALESCE(NULLIF(m."${key}", '')::numeric, 0) AS "${key}"`;
-  const bytes = (key: string) => `COALESCE(NULLIF(payload_json->>'${key}', '')::numeric, 0) AS "${key}"`;
+  const bytes = (key: string) => `(CASE WHEN payload_json->>'${key}' ~ '^[0-9]{1,18}(\\.[0-9]+)?$' THEN (payload_json->>'${key}')::numeric ELSE 0 END) AS "${key}"`;
   const textKeys = ['host', 'method', 'path', 'pathGroup', 'status', 'targetIp', 'targetGroup', 'wafActions', 'uaFamily', 'tlsVersion', 'tlsCipher', 'tlsReused', 'traceId'];
   const numKeys = ['totalTime', 'reqTime', 'targetTime', 'respTime'];
   const where = `site_id = $1 AND event_at >= $2${untilSql(untilIso)} AND action <> 'system' AND payload_json#>>'{meta,method}' IS NOT NULL AND payload_json->>'categoryName' = 'Application Load Balancer'`;
@@ -671,7 +671,7 @@ export async function aggregatePortsDb(
   timedOut: boolean;
 }> {
   const timeoutMs = Math.max(5000, Number(process.env.REPORT_QUERY_TIMEOUT_MS) || 60_000);
-  const bytes = (key: string) => `COALESCE(NULLIF(payload_json->>'${key}', '')::numeric, 0)`;
+  const bytes = (key: string) => `(CASE WHEN payload_json->>'${key}' ~ '^[0-9]{1,18}(\\.[0-9]+)?$' THEN (payload_json->>'${key}')::numeric ELSE 0 END)`;
   const client = await pool.connect();
   try {
     await client.query('BEGIN READ ONLY');

@@ -96,9 +96,15 @@ export function registerRadarAndBehaviorRoutes(opts: RadarAndBehaviorRoutesOptio
   }
 
   function getBehaviorAggregate(siteId: string, minutes: number, sinceIso: string | undefined) {
-    return cachedAggregate(`behavior|${siteId}|${minutes}`, aggTtl(minutes), () =>
-      pgStore.aggregateBehavior(siteId, sinceIso ?? new Date(0).toISOString())
-    );
+    return cachedAggregate(`behavior|${siteId}|${minutes}`, aggTtl(minutes), async () => {
+      const since = sinceIso ?? new Date(0).toISOString();
+      // Janelas longas (>= 6 h ou todo o histórico): resumo por hora, em vez de agrupar milhões de linhas
+      if (minutes === 0 || minutes >= 360) {
+        const rolled = await pgStore.aggregateBehaviorRollup(siteId, since);
+        if (rolled && !rolled.timedOut) return rolled;
+      }
+      return pgStore.aggregateBehavior(siteId, since);
+    });
   }
 
   function getRadarAggregate(
@@ -139,7 +145,7 @@ export function registerRadarAndBehaviorRoutes(opts: RadarAndBehaviorRoutesOptio
     const needDb =
       usePg &&
       (minutes === 0 ||
-        site.syslogs.length >= memoryWindow ||
+        site.syslogs.length === 0 ||
         (!!oldestInMemory && !!sinceIso && oldestInMemory > sinceIso));
     if (needDb) {
       const agg = await getRadarAggregate(site.id, minutes, sinceIso, filters.srcIp);
@@ -240,7 +246,7 @@ export function registerRadarAndBehaviorRoutes(opts: RadarAndBehaviorRoutesOptio
       const needDb =
         usePg &&
         (minutes === 0 ||
-          site.syslogs.length >= memoryWindow ||
+          site.syslogs.length === 0 ||
           (!!oldestInMemory && !!sinceIso && oldestInMemory > sinceIso));
       if (needDb) {
         const agg = await getBehaviorAggregate(site.id, minutes, sinceIso);
@@ -311,13 +317,17 @@ export function registerRadarAndBehaviorRoutes(opts: RadarAndBehaviorRoutesOptio
       const needDb =
         usePg &&
         (minutes === 0 ||
-          site.syslogs.length >= memoryWindow ||
+          site.syslogs.length === 0 ||
           (!!oldestInMemory && !!sinceIso && oldestInMemory > sinceIso));
       let hours: Array<{ hour: number; total: number; blocked: number }> | null = null;
       let dataSource: 'memory' | 'database' = 'memory';
       if (needDb) {
         const agg = await cachedAggregate(`hourly|${site.id}|${minutes}|${tz}`, aggTtl(minutes), async () => {
-          const rows = await pgStore.aggregateHourOfDay(site.id, sinceIso ?? new Date(0).toISOString(), tz);
+          const since = sinceIso ?? new Date(0).toISOString();
+          // Contadores por hora mantidos na ingestão: instantâneo; varre a tabela só se não cobrem o período
+          const fast = await pgStore.hourOfDayFromCounters(site.id, since, tz);
+          if (fast) return { rows: fast, timedOut: false };
+          const rows = await pgStore.aggregateHourOfDay(site.id, since, tz);
           return { rows: rows ?? [], timedOut: rows === null };
         });
         if (!agg.timedOut) {
@@ -368,12 +378,12 @@ export function registerRadarAndBehaviorRoutes(opts: RadarAndBehaviorRoutesOptio
       const minutes = radarMinutes(req);
       const sinceIso =
         minutes > 0 ? new Date(Date.now() - minutes * 60 * 1000).toISOString() : undefined;
-      if (usePg) {
-        await flushPendingInserts();
-        const agg = await pgStore.aggregatePorts(
-          site.id,
-          sinceIso ?? new Date(0).toISOString(),
-          25
+      const oldestInMemory =
+        site.syslogs.length > 0 ? site.syslogs[site.syslogs.length - 1]?.ingestedAt : null;
+      const memoryCovers = !!sinceIso && !!oldestInMemory && oldestInMemory <= sinceIso;
+      if (usePg && !memoryCovers) {
+        const agg = await cachedAggregate(`ports|${site.id}|${minutes}`, aggTtl(minutes), () =>
+          pgStore.aggregatePorts(site.id, sinceIso ?? new Date(0).toISOString(), 25)
         );
         res.json({
           minutes,

@@ -175,7 +175,16 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
     setLoading(true);
     void load(ctrl.signal);
     // Tempo real: atualiza a cada 5 s; estático: a cada 30 s
-    const id = window.setInterval(() => void load(ctrl.signal), mode === 'realtime' ? REALTIME_MS : 30000);
+    // Um pedido por vez: se o anterior ainda não voltou, pula este ciclo (não empilha no servidor)
+    let busy = false;
+    const tick = () => {
+      if (busy || document.hidden) return;
+      busy = true;
+      void load(ctrl.signal).finally(() => {
+        busy = false;
+      });
+    };
+    const id = window.setInterval(tick, mode === 'realtime' ? REALTIME_MS : 30000);
     return () => {
       ctrl.abort();
       window.clearInterval(id);
