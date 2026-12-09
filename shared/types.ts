@@ -1,6 +1,7 @@
 export type FirewallVendor = 'sonicwall' | 'fortigate' | 'aws';
 
 export type ActiveSection =
+  | 'today'
   | 'overview'
   | 'syslogs'
   | 'destinations'

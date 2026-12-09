@@ -12,6 +12,9 @@ import { setSelectedSiteId, vendorApiUrl } from './utils/vendorApi.ts';
 const AccountPasswordModal = lazy(() =>
   import('./components/AccountPasswordModal.tsx').then((m) => ({ default: m.AccountPasswordModal }))
 );
+const TodayView = lazy(() =>
+  import('./components/TodayView.tsx').then((m) => ({ default: m.TodayView }))
+);
 const AiAnalystView = lazy(() =>
   import('./components/AiAnalystView.tsx').then((m) => ({ default: m.AiAnalystView }))
 );
@@ -427,6 +430,18 @@ function AppShell() {
                 />
               )}
 
+              {activeSection === 'today' && (
+                <TodayView
+                  vendor={activeVendor}
+                  overview={overview}
+                  username={auth.username}
+                  refreshToken={refreshToken}
+                  onInvestigate={handleInvestigateSyslog}
+                  onAskAi={handleAnalyzeEventWithAi}
+                  onNavigate={setActiveSection}
+                />
+              )}
+
               {activeSection === 'syslogs' && (
                 <SyslogView
                   vendor={activeVendor}
@@ -457,6 +472,7 @@ function AppShell() {
                   refreshToken={refreshToken}
                   onInvestigate={handleInvestigateSyslog}
                   onWhois={handleWhois}
+                  onAskAi={handleAnalyzeEventWithAi}
                 />
               )}
 

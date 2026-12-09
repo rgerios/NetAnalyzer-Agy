@@ -18,6 +18,7 @@ import {
   Waves,
   Network,
   Wrench,
+  Sun,
 } from 'lucide-react';
 import type { ActiveSection, AuditOverview, FirewallVendor } from '../types.ts';
 import fortinetLogo from '../assets/images/fortinet-logo.svg';
@@ -72,6 +73,7 @@ export function Sidebar({
     icon: typeof Activity;
     count?: number;
   }> = [
+    { id: 'today', label: 'Hoje', icon: Sun },
     {
       id: 'overview',
       label: 'Visão Geral',

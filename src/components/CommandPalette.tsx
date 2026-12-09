@@ -94,6 +94,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   const commands = useMemo<Command[]>(() => {
     const go = (section: ActiveSection) => () => props.onNavigate(section);
     const list: Command[] = [
+      { id: 'go-today', label: 'Hoje (resumo do dia)', group: 'Ir para', icon: Activity, keywords: 'hoje dia resumo bom dia pendencias timeline incidentes', run: go('today') },
       { id: 'go-overview', label: 'Visão Geral', group: 'Ir para', icon: Activity, keywords: 'inicio home dashboard', run: go('overview') },
       { id: 'go-syslogs', label: 'Syslogs', group: 'Ir para', icon: FileTerminal, keywords: 'logs eventos', run: go('syslogs') },
       { id: 'go-pcap', label: 'Análise PCAP', group: 'Ir para', icon: FileSearch, keywords: 'wireshark tcpdump captura pacotes filtro debug', run: go('pcap') },

@@ -6,6 +6,8 @@ import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
 import { WorldMap, type FlowBatch, type MapMode } from './WorldMap.tsx';
 import { ActivityClock, BehaviorTv, CountryDrawer, ReplayBar, RiskRing, TvButton, riskScore, trendByCountry, type BehaviorSnapshot } from './BehaviorExtras.tsx';
+import { TrafficDisc } from './TrafficDisc.tsx';
+import { AskPanel, ConstellationView, FloatingDrawer, ForceView, PillTabs, SignalRow } from './BrainViews.tsx';
 import { isPortFilterValid, PortChip, PortFilterInput, PortsRanking } from './PortsPanel.tsx';
 
 const Globe3D = lazy(() =>
@@ -17,7 +19,16 @@ interface BehaviorViewProps {
   refreshToken: number;
   onInvestigate: (query: string) => void;
   onWhois?: (ip: string) => void;
+  onAskAi?: (prompt: string) => void;
 }
+
+type Lens = 'map' | 'disc' | 'constellation' | 'force';
+const LENSES: Array<{ id: Lens; label: string }> = [
+  { id: 'map', label: 'Mapa' },
+  { id: 'disc', label: 'Disco' },
+  { id: 'constellation', label: 'Constelação' },
+  { id: 'force', label: 'Força' },
+];
 
 const RANGES: Array<{ label: string; minutes: number }> = [
   { label: '5 min', minutes: 5 },
@@ -67,7 +78,23 @@ function Sparkline({ values, color }: { values: number[]; color: string }) {
   );
 }
 
-export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois }: BehaviorViewProps) {
+export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onAskAi }: BehaviorViewProps) {
+  const [lens, setLens] = useState<Lens>(() => {
+    try {
+      const v = localStorage.getItem('fwaudit:behavior-lens');
+      return v === 'disc' || v === 'constellation' || v === 'force' ? v : 'map';
+    } catch {
+      return 'map';
+    }
+  });
+  const chooseLens = (next: Lens) => {
+    setLens(next);
+    try {
+      localStorage.setItem('fwaudit:behavior-lens', next);
+    } catch {
+      // ignora falhas de armazenamento
+    }
+  };
   const [minutes, setMinutes] = useState(15);
   const [mode, setMode] = useState<MapMode>('realtime');
   // 2D (mapa plano) ou 3D (globo giratório); a escolha fica salva neste navegador
@@ -241,7 +268,17 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois }: B
   const t = report?.totals;
   const bases = intel?.ready ?? false;
 
-  const riskColor = riskScore(report).color;
+  const riskInfo = riskScore(report);
+  const riskColor = riskInfo.color;
+  const behaviorContext = report
+    ? [
+        `Período: últimos ${minutes} min · ${fmt(report.totals.connections)} conexões externas · ${fmt(report.totals.blocked)} bloqueadas · ${fmt(report.totals.threatConnections)} com IPs em listas de ameaça`,
+        `Risco: ${riskInfo.score}/100 (${riskInfo.level})`,
+        `Países: ${report.countries.slice(0, 8).map((c) => `${c.code} ${c.connections}`).join(', ')}`,
+        `Portas: ${(report.ports ?? []).slice(0, 8).map((p) => `${p.port}/${p.proto} ${p.connections}`).join(', ')}`,
+        `IPs em ameaça: ${report.threats.slice(0, 10).map((i) => `${i.ip} (${i.country ?? '?'}, ${i.threats.join('/')})`).join(', ') || 'nenhum'}`,
+      ].join('\n')
+    : '';
   const mapEl =
     dim === '3d' ? (
       <Suspense fallback={<div className="h-80 grid place-items-center text-xs text-[var(--fw-text-muted)]">Carregando globo 3D…</div>}>
@@ -400,6 +437,15 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois }: B
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
         <section className="bg-white border border-[var(--fw-border)] rounded-lg p-4" aria-label="Mapa mundi de tráfego">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <PillTabs tabs={LENSES} value={lens} onChange={chooseLens} label="Modo de visualização" />
+            {lens !== 'map' && (
+              <p className="text-[11px] text-[var(--fw-text-subtle)]">
+                {lens === 'disc' ? 'Países, portas e IPs em anéis' : lens === 'constellation' ? 'Clique num país para abrir o leque de IPs' : 'Origens internas → IPs públicos → países'}
+              </p>
+            )}
+          </div>
+          {lens === 'map' && (<>
           <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
             <h2 className="text-sm font-semibold text-[var(--fw-heading)] inline-flex items-center gap-2">
               <Globe2 className="w-4 h-4" aria-hidden="true" />
@@ -442,7 +488,36 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois }: B
               {report ? `${fmt(report.analyzedEvents)} eventos analisados${report.truncated ? ' (agrupamentos menores omitidos)' : ''}` : ''}
             </p>
           </div>
-          {loading && !report ? (
+          </>)}
+          {lens !== 'map' ? (
+            <div className="brain-stage relative -mx-1 rounded-xl">
+              {lens !== 'disc' && (
+                <FloatingDrawer title="Sinais do período">
+                  {riskInfo.factors.map((f) => (
+                    <SignalRow key={f.label} label={f.label} pct={(f.points / f.max) * 100} color={f.points / f.max > 0.5 ? '#f87171' : f.points > 0 ? '#fbbf24' : '#34d399'} hint={`${f.points} de ${f.max} pontos`} />
+                  ))}
+                  <SignalRow label="Bloqueadas" pct={t && t.connections ? (t.blocked / t.connections) * 100 : 0} color="#fbbf24" />
+                  <SignalRow label="Fora do país de origem" pct={t && t.connections ? (abroad / t.connections) * 100 : 0} color="#38bdf8" />
+                  <p className="mt-2 text-[10px] text-[var(--fw-text-subtle)]">Risco geral: <strong style={{ color: riskInfo.color }}>{riskInfo.score} · {riskInfo.level}</strong></p>
+                </FloatingDrawer>
+              )}
+              {lens === 'disc' && (
+                <TrafficDisc
+                  report={report}
+                  selectedCountry={selected}
+                  selectedPort={dstPort}
+                  onSelectCountry={setSelected}
+                  onSelectPort={(p) => {
+                    setDstPort(p);
+                    setDstPortInput(p);
+                  }}
+                  onInvestigate={onInvestigate}
+                />
+              )}
+              {lens === 'constellation' && <ConstellationView report={report} selectedCountry={selected} onSelectCountry={setSelected} onInvestigate={onInvestigate} />}
+              {lens === 'force' && <ForceView report={report} selectedCountry={selected} onSelectCountry={setSelected} onInvestigate={onInvestigate} />}
+            </div>
+          ) : loading && !report ? (
             <div className="h-80 grid place-items-center text-xs text-[var(--fw-text-muted)]">Carregando…</div>
           ) : (
             <div className="relative">
@@ -453,6 +528,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois }: B
               )}
             </div>
           )}
+          {lens === 'map' && (<>
           {replay && snaps.length > 1 && (
             <ReplayBar
               snaps={snaps}
@@ -492,9 +568,21 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois }: B
               {dim === '3d' ? 'Arraste o globo para girar; clique em um país para ver os IPs.' : 'Clique em um país para ver os IPs.'}
             </p>
           </details>
+          </>)}
         </section>
 
         <aside className="space-y-4">
+          {onAskAi && report && (
+            <AskPanel
+              onAsk={onAskAi}
+              context={behaviorContext}
+              questions={[
+                topDest ? `Por que há tanto tráfego para ${countryName(topDest.code)}? É esperado?` : 'Para onde está indo o tráfego externo?',
+                (t?.threatConnections ?? 0) > 0 ? 'Quais IPs em listas de ameaça devo bloquear primeiro?' : 'Existe algum padrão suspeito nesse tráfego?',
+                'Resuma o comportamento da rede no período em 5 tópicos.',
+              ]}
+            />
+          )}
           <PortsRanking
             ports={report?.ports ?? []}
             selected={dstPort}

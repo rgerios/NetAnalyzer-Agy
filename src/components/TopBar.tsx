@@ -98,6 +98,7 @@ export function TopBar({
   const criticalCount = activeAlerts.filter((a) => a.severity === 'critical').length;
 
   const sectionLabels: Record<ActiveSection, string> = {
+    today: 'Hoje',
     overview: 'Visão Geral',
     syslogs: 'Análise de Syslogs',
     destinations: 'Radar de Destinos',
