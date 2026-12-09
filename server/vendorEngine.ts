@@ -457,6 +457,18 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     pendingInsertCount += events.length;
   }
 
+  /**
+   * Para leituras: espera a fila de gravação no máximo 1,5 s. Com o disco ocupado (vacuum, limpeza,
+   * backfill) a fila pode levar muito mais, e a tela ficava pendurada esperando gravações que não
+   * mudam quase nada no resultado.
+   */
+  function flushForRead(): Promise<void> {
+    return Promise.race([
+      flushPendingInserts().catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  }
+
   function flushPendingInserts(): Promise<void> {
     if (!usePg) return Promise.resolve();
     flushChain = flushChain.then(async () => {
@@ -2004,7 +2016,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
 
   const intel = createIntel(dataDir);
   void intel.start().catch(() => undefined);
-  const cachedAggregate = createAggregateCache(flushPendingInserts);
+  const cachedAggregate = createAggregateCache(flushForRead);
 
   const reportsRoutes = registerReportsRoutes({
     router,
@@ -2017,7 +2029,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     getStore: () => store,
     siteFor,
     buildOverview,
-    flushPendingInserts,
+    flushPendingInserts: flushForRead,
     schedulePersist: () => schedulePersist(),
     asyncRoute,
   });
@@ -2030,7 +2042,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     pgStore,
     intel,
     siteFor,
-    flushPendingInserts,
+    flushPendingInserts: flushForRead,
     asyncRoute,
     cachedAggregate,
   });
@@ -2086,7 +2098,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
 
       if (usePg) {
         // Busca em todo o histórico retido, direto no banco
-        await flushPendingInserts();
+        await flushForRead();
         const filters = {
           search,
           srcIp,
@@ -2195,7 +2207,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
 
       let events = site.syslogs;
       if (usePg) {
-        await flushPendingInserts();
+        await flushForRead();
         const oldestInMemory =
           site.syslogs.length > 0 ? site.syslogs[site.syslogs.length - 1]?.ingestedAt : null;
         if (

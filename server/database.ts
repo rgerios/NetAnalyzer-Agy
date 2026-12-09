@@ -279,7 +279,7 @@ const REDACT_MARKER = 'aws_secrets_redacted_v1';
 export class PostgresStore {
   private pool: Pool | null = null;
   private flowLive = new Map<string, { at: number; liveFrom: string; done: boolean }>();
-  private flowReadyCache = new Map<string, { at: number; ready: boolean }>();
+  private flowReadyCache = new Map<string, { at: number; coveredFromMs: number | null }>();
   private flowBackfillRunning = false;
   private enabled = false;
 
@@ -1487,18 +1487,33 @@ export class PostgresStore {
     return state;
   }
 
-  /** O resumo cobre todos os logs gravados deste firewall (backfill concluído)? Cache de 30 s. */
-  async flowRollupReady(siteId: string): Promise<boolean> {
-    if (!this.isEnabled()) return false;
+  /**
+   * Desde quando o resumo está completo para este firewall: -Infinity com o backfill concluído;
+   * durante o backfill, a hora até onde ele já chegou (ele anda do mais novo para o mais antigo).
+   * null se o resumo ainda não existe. Cache de 30 s.
+   */
+  async flowRollupCoveredFrom(siteId: string): Promise<number | null> {
+    if (!this.isEnabled()) return null;
     const hit = this.flowReadyCache.get(siteId);
-    if (hit && (hit.ready || Date.now() - hit.at < 30_000)) return hit.ready;
-    const r = await this.getPool().query<{ backfill_done: boolean }>(
-      'SELECT backfill_done FROM syslog_flow_state WHERE site_id = $1',
+    if (hit && (hit.coveredFromMs === -Infinity || Date.now() - hit.at < 30_000)) return hit.coveredFromMs;
+    const r = await this.getPool().query<{ backfill_done: boolean; backfill_cursor: Date | null; live_from: Date }>(
+      'SELECT backfill_done, backfill_cursor, live_from FROM syslog_flow_state WHERE site_id = $1',
       [siteId]
     );
-    const ready = Boolean(r.rows[0]?.backfill_done);
-    this.flowReadyCache.set(siteId, { at: Date.now(), ready });
-    return ready;
+    const row = r.rows[0];
+    let coveredFromMs: number | null = null;
+    if (row?.backfill_done) coveredFromMs = -Infinity;
+    else if (row) {
+      // a hora do cursor pode estar só parcialmente somada: conta a partir da hora seguinte
+      const edge = new Date(row.backfill_cursor ?? row.live_from).getTime();
+      coveredFromMs = Math.floor(edge / 3_600_000) * 3_600_000 + 3_600_000;
+    }
+    this.flowReadyCache.set(siteId, { at: Date.now(), coveredFromMs });
+    return coveredFromMs;
+  }
+
+  async flowRollupReady(siteId: string): Promise<boolean> {
+    return (await this.flowRollupCoveredFrom(siteId)) === -Infinity;
   }
 
   /**
@@ -1563,7 +1578,9 @@ export class PostgresStore {
             ]);
           });
           upper = lower;
-          await new Promise((resolve) => setTimeout(resolve, 250));
+          this.flowReadyCache.delete(siteId);
+          // pausa generosa: em disco lento o backfill não pode roubar a vez da ingestão e das telas
+          await new Promise((resolve) => setTimeout(resolve, 1500));
         }
         await pool.query('UPDATE syslog_flow_state SET backfill_done = true WHERE site_id = $1', [siteId]);
         this.flowReadyCache.delete(siteId);
@@ -1586,7 +1603,9 @@ export class PostgresStore {
    * inteira (granularidade de 1 h). null se o resumo ainda não cobre este firewall.
    */
   async aggregateBehaviorRollup(siteId: string, sinceIso: string, groupLimit = 100_000) {
-    if (!(await this.flowRollupReady(siteId))) return null;
+    const coveredFrom = await this.flowRollupCoveredFrom(siteId);
+    const sinceHourMs = Math.floor(Date.parse(sinceIso) / 3_600_000) * 3_600_000;
+    if (coveredFrom === null || !(sinceHourMs >= coveredFrom)) return null;
     const client = await this.getPool().connect();
     try {
       await client.query('BEGIN READ ONLY');
