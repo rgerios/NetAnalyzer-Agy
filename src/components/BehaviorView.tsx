@@ -100,7 +100,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois }: B
   const sinceRef = useRef<string | null>(null);
   const batchId = useRef(0);
   const [history, setHistory] = useState<Array<{ connections: number; countries: number; blocked: number; threat: number }>>([]);
-  const [liveStats, setLiveStats] = useState({ conns: 0, blocked: 0, threat: 0 });
+  const [liveStats, setLiveStats] = useState({ conns: 0, blocked: 0, threat: 0, replay: false });
   // Replay: fotos do relatório guardadas desde que a tela foi aberta (não há série temporal no servidor)
   const [snaps, setSnaps] = useState<BehaviorSnapshot[]>([]);
   const [replay, setReplay] = useState<{ index: number; playing: boolean } | null>(null);
@@ -128,6 +128,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois }: B
             conns: data.flowsTotal,
             blocked: data.flows.filter((f) => f.blocked).length * data.flowsSampleEvery,
             threat: data.flows.filter((f) => f.threat).length * data.flowsSampleEvery,
+            replay: data.flowsReplay === true,
           });
         }
         setError(null);
@@ -469,7 +470,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois }: B
                 <span className="chip-pill"><span className="dot" style={{ background: '#fbbf24' }} />Bloqueada</span>
                 <span className="chip-pill"><span className="dot" style={{ background: '#ef4444' }} />Ameaça</span>
                 <span className="tabular-nums">
-                  Agora: {fmt(liveStats.conns)} novas · {fmt(liveStats.blocked)} bloqueadas · {fmt(liveStats.threat)} ameaças
+                  {liveStats.replay ? 'Sem logs novos: reproduzindo os eventos recentes' : 'Agora'}: {fmt(liveStats.conns)} {liveStats.replay ? 'eventos' : 'novas'} · {fmt(liveStats.blocked)} bloqueadas · {fmt(liveStats.threat)} ameaças
                 </span>
               </>
             ) : (

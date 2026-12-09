@@ -42,3 +42,24 @@ describe('Behavior AWS: país do WAF quando o GeoIP não resolve', () => {
     assert.equal(report.countries.length, 0);
   });
 });
+
+describe('Behavior AWS: mapa vivo entre lotes de logs', () => {
+  const base = { minutes: 15, intel: intelStub, origin: { country: 'US', ip: null, source: 'region' as const }, dataSource: 'memory' as const, truncated: false, inbound: true };
+  it('sem eventos novos desde o último ciclo, reproduz os recentes', () => {
+    const old = new Date(Date.now() - 3 * 60_000).toISOString();
+    const ev = { ...waf('8.8.8.8', 'US'), ingestedAt: old, timestamp: old };
+    const report = buildBehaviorReport({ ...base, events: [ev], since: new Date().toISOString() });
+    assert.equal(report.flowsReplay, true);
+    assert.equal(report.flows.length, 1);
+  });
+  it('com eventos novos não marca reprodução', () => {
+    const report = buildBehaviorReport({ ...base, events: [waf('8.8.8.8', 'US')], since: new Date(Date.now() - 60_000).toISOString() });
+    assert.equal(report.flowsReplay, false);
+  });
+  it('firewall nunca reproduz', () => {
+    const old = new Date(Date.now() - 3 * 60_000).toISOString();
+    const ev = { ...waf('8.8.8.8', 'US'), ingestedAt: old, timestamp: old, dstIp: '1.2.3.4' };
+    const report = buildBehaviorReport({ ...base, inbound: false, events: [ev], since: new Date().toISOString() });
+    assert.equal(report.flowsReplay, false);
+  });
+});

@@ -71,6 +71,8 @@ export interface BehaviorReport {
   /** Conexões reais novas desde `since` (ou do último minuto), em ordem de tempo; amostradas se forem muitas. */
   flows: BehaviorFlow[];
   flowsTotal: number;
+  /** Sem conexões novas (AWS entrega em lotes): o mapa reproduz eventos recentes. */
+  flowsReplay?: boolean;
   flowsSampleEvery: number;
   intel: BehaviorIntelStatus;
   dataSource: 'memory' | 'database';

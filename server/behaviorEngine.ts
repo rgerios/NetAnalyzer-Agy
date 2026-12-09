@@ -196,23 +196,34 @@ export function buildBehaviorReport(params: {
   }
 
   // Partículas do tempo real: cada uma é uma conexão recente de verdade
-  for (const ev of recentSource) {
-    if (ev.action === 'system') continue;
-    const remote = remoteOfPair(ev.srcIp, ev.dstIp, inbound);
-    if (!remote) continue;
-    const seen = ev.ingestedAt || ev.timestamp || null;
-    const ms = seen ? Date.parse(seen) : NaN;
-    if (!Number.isFinite(ms) || ms <= flowCutoff || recent.length >= 20_000) continue;
-    const lookup = lookupOf(remote.ip);
-    const flowCountry = lookup.country || (inbound ? zoneCountry(ev.srcZone) : null);
-    if (!flowCountry) continue;
-    recent.push({
-      at: seen as string,
-      country: flowCountry,
-      blocked: isBlocked(ev.action),
-      threat: lookup.threats.length > 0,
-      ms,
-    });
+  const collectFlows = (cutoffMs: number) => {
+    for (const ev of recentSource) {
+      if (ev.action === 'system') continue;
+      const remote = remoteOfPair(ev.srcIp, ev.dstIp, inbound);
+      if (!remote) continue;
+      const seen = ev.ingestedAt || ev.timestamp || null;
+      const ms = seen ? Date.parse(seen) : NaN;
+      if (!Number.isFinite(ms) || ms <= cutoffMs || recent.length >= 20_000) continue;
+      const lookup = lookupOf(remote.ip);
+      const flowCountry = lookup.country || (inbound ? zoneCountry(ev.srcZone) : null);
+      if (!flowCountry) continue;
+      recent.push({
+        at: seen as string,
+        country: flowCountry,
+        blocked: isBlocked(ev.action),
+        threat: lookup.threats.length > 0,
+        ms,
+      });
+    }
+  };
+  collectFlows(flowCutoff);
+  // AWS entrega logs em lotes: entre dois lotes não há conexão nova e o mapa ficaria parado.
+  // Sem novidades, reproduz os eventos mais recentes da janela para o mapa continuar vivo.
+  let flowsReplay = false;
+  if (inbound && recent.length === 0) {
+    const windowMs = Math.max(5, params.minutes > 0 ? Math.min(params.minutes, 60) : 15) * 60_000;
+    collectFlows(Date.now() - windowMs);
+    flowsReplay = recent.length > 0;
   }
 
   const countryList: BehaviorCountry[] = [...countries.values()]
@@ -261,6 +272,7 @@ export function buildBehaviorReport(params: {
     threats: all.filter((a) => a.lookup.threats.length > 0).slice(0, 100).map(toIp),
     flows,
     flowsTotal: recent.length,
+    flowsReplay,
     flowsSampleEvery,
     intel: intelStatus(intel),
     dataSource: params.dataSource,
