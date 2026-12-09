@@ -79,3 +79,10 @@ export interface BehaviorReport {
   dstPort?: string;
   ports?: PortStat[];
 }
+
+/** Atividade por hora do dia (0-23) no fuso do navegador, para o relógio do Behavior. */
+export interface BehaviorHourly {
+  hours: Array<{ hour: number; total: number; blocked: number }>;
+  minutes: number;
+  dataSource: 'memory' | 'database';
+}

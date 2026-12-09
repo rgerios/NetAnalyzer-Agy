@@ -516,6 +516,7 @@ export type { SourceNode, SourcesReport } from './sources.ts';
 export type {
   BehaviorCountry,
   BehaviorFlow,
+  BehaviorHourly,
   BehaviorIp,
   BehaviorOrigin,
   BehaviorIntelStatus,

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Maximize2, Pause, Play, Radar, ShieldAlert, X } from 'lucide-react';
-import type { BehaviorCountry, BehaviorIp, BehaviorReport, FirewallVendor, SyslogEvent } from '../types.ts';
+import type { BehaviorCountry, BehaviorHourly, BehaviorIp, BehaviorReport, FirewallVendor, SyslogEvent } from '../types.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { formatBytes } from '../../shared/destinations.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
@@ -574,5 +574,127 @@ export function TvButton({ onClick }: { onClick: () => void }) {
     >
       <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" /> Modo TV
     </button>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Relógio de atividade: volume por hora do dia (0-23, no seu fuso)
+// ---------------------------------------------------------------------------
+
+export function ActivityClock({ vendor, minutes, refreshToken, unit = 'conexões' }: { vendor: FirewallVendor; minutes: number; refreshToken: number; unit?: string }) {
+  const [data, setData] = useState<BehaviorHourly | null>(null);
+  const [error, setError] = useState(false);
+  const [hover, setHover] = useState<number | null>(null);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const load = () =>
+      fetch(vendorApiUrl(vendor, `/behavior/hourly?minutes=${minutes}&tz=${new Date().getTimezoneOffset()}`), { signal: ctrl.signal })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(String(res.status));
+          setData((await res.json()) as BehaviorHourly);
+          setError(false);
+        })
+        .catch((err) => {
+          if ((err as Error).name !== 'AbortError') setError(true);
+        });
+    void load();
+    const id = window.setInterval(load, 60_000);
+    return () => {
+      ctrl.abort();
+      window.clearInterval(id);
+    };
+  }, [vendor, minutes, refreshToken]);
+
+  const hours = data?.hours ?? Array.from({ length: 24 }, (_, hour) => ({ hour, total: 0, blocked: 0 }));
+  const max = Math.max(1, ...hours.map((h) => h.total));
+  const sum = hours.reduce((n, h) => n + h.total, 0);
+  const peak = hours.reduce((a, b) => (b.total > a.total ? b : a), hours[0]);
+  const quiet = hours.reduce((a, b) => (b.total < a.total ? b : a), hours[0]);
+  const shown = hover !== null ? hours[hover] : peak;
+
+  const S = 220;
+  const c = S / 2;
+  const inner = 46;
+  const outer = 100;
+  const pos = (h: number, r: number) => {
+    const a = ((h + 0.5) / 24) * 2 * Math.PI - Math.PI / 2;
+    return [c + Math.cos(a) * r, c + Math.sin(a) * r] as const;
+  };
+
+  return (
+    <section className="glass-card overflow-hidden p-4" style={{ ['--glow' as string]: '#a78bfa' }} aria-label="Relógio de atividade">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="eyebrow">Relógio de atividade</h3>
+        <span className="text-[11px] text-[var(--fw-text-subtle)]">{data?.dataSource === 'database' ? 'banco' : 'memória'} · fuso do navegador</span>
+      </div>
+      {error ? (
+        <p className="mt-3 text-xs text-red-500">Não foi possível carregar a atividade por hora.</p>
+      ) : (
+        <div className="mt-2 flex flex-wrap items-center gap-6">
+          <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`} role="img" aria-label="Atividade por hora do dia" onMouseLeave={() => setHover(null)}>
+            <defs>
+              <linearGradient id="clockTotal" x1="0" y1="1" x2="0" y2="0">
+                <stop offset="0%" stopColor="#6366f1" />
+                <stop offset="100%" stopColor="#22d3ee" />
+              </linearGradient>
+            </defs>
+            <circle cx={c} cy={c} r={inner - 4} fill="none" stroke="var(--fw-border)" strokeDasharray="2 4" />
+            <circle cx={c} cy={c} r={outer + 6} fill="none" stroke="var(--fw-border)" strokeDasharray="2 6" />
+            {hours.map((h) => {
+              const len = (h.total / max) * (outer - inner);
+              const [x1, y1] = pos(h.hour, inner);
+              const [x2, y2] = pos(h.hour, inner + Math.max(len, h.total > 0 ? 3 : 0));
+              const bl = h.total > 0 ? (h.blocked / h.total) * len : 0;
+              const [x3, y3] = pos(h.hour, inner + Math.max(bl, h.blocked > 0 ? 3 : 0));
+              return (
+                <g key={h.hour} onMouseEnter={() => setHover(h.hour)} style={{ cursor: 'default' }}>
+                  <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="url(#clockTotal)" strokeWidth={7} strokeLinecap="round" opacity={hover === null || hover === h.hour ? 1 : 0.45} style={{ filter: h.hour === peak.hour && sum > 0 ? 'drop-shadow(0 0 5px #22d3ee)' : undefined, transition: 'opacity 150ms' }} />
+                  {h.blocked > 0 && <line x1={x1} y1={y1} x2={x3} y2={y3} stroke="#f87171" strokeWidth={7} strokeLinecap="round" />}
+                  <line x1={x1} y1={y1} x2={pos(h.hour, outer + 8)[0]} y2={pos(h.hour, outer + 8)[1]} stroke="transparent" strokeWidth={12} />
+                </g>
+              );
+            })}
+            {[0, 6, 12, 18].map((h) => {
+              const [x, y] = pos(h - 0.5, outer + 20);
+              return (
+                <text key={h} x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize={10} fill="var(--fw-text-faint)">
+                  {String(h).padStart(2, '0')}h
+                </text>
+              );
+            })}
+            <text x={c} y={c - 6} textAnchor="middle" fontSize={20} fontWeight={700} fill="var(--fw-heading)">
+              {sum > 0 ? `${String(shown.hour).padStart(2, '0')}h` : '—'}
+            </text>
+            <text x={c} y={c + 12} textAnchor="middle" fontSize={10} fill="var(--fw-text-muted)">
+              {sum > 0 ? fmt(shown.total) : 'sem dados'}
+            </text>
+          </svg>
+          <div className="min-w-48 flex-1 space-y-1.5 text-xs text-[var(--fw-text-body)]">
+            {sum > 0 ? (
+              <>
+                <p>
+                  Pico às <strong>{String(peak.hour).padStart(2, '0')}h</strong> com {fmt(peak.total)} {unit} ({Math.round((peak.total / sum) * 100)}% do total).
+                </p>
+                <p>
+                  Hora mais calma: <strong>{String(quiet.hour).padStart(2, '0')}h</strong> ({fmt(quiet.total)}).
+                </p>
+                {hours.some((h) => h.blocked > 0) && (
+                  <p>
+                    Mais bloqueios às <strong>{String(hours.reduce((a, b) => (b.blocked > a.blocked ? b : a)).hour).padStart(2, '0')}h</strong>.
+                  </p>
+                )}
+                <p className="flex items-center gap-3 pt-1 text-[11px] text-[var(--fw-text-subtle)]">
+                  <span className="inline-flex items-center gap-1"><i className="w-2 h-2 rounded-full" style={{ background: '#22d3ee' }} />volume</span>
+                  <span className="inline-flex items-center gap-1"><i className="w-2 h-2 rounded-full" style={{ background: '#f87171' }} />bloqueadas</span>
+                </p>
+              </>
+            ) : (
+              <p className="text-[var(--fw-text-muted)]">Sem eventos no período selecionado.</p>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
   );
 }

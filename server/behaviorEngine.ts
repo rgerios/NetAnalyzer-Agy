@@ -24,6 +24,8 @@ interface IpAcc {
   bytes: number;
   sources: Map<string, number>;
   lastSeen: string | null;
+  /** País de reserva (o do log), quando o GeoIP não conhece o IP. */
+  fallbackCountry?: string | null;
 }
 
 /**
@@ -40,7 +42,14 @@ export interface BehaviorGroup {
   bytes: number;
   /** Última vez em que o grupo apareceu (ISO). */
   last: string | null;
+  /** País informado pelo próprio log (WAF da AWS), usado quando o GeoIP não resolve o IP. */
+  zone?: string;
 }
+
+const zoneCountry = (z: string | null | undefined): string | null => {
+  const v = (z || '').trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(v) ? v : null;
+};
 
 export function groupsFromEvents(events: SyslogEvent[]): BehaviorGroup[] {
   const map = new Map<string, BehaviorGroup>();
@@ -58,6 +67,10 @@ export function groupsFromEvents(events: SyslogEvent[]): BehaviorGroup[] {
     if (!g) {
       g = { src, dst, proto, port, blocked, c: 0, bytes: 0, last: null };
       map.set(key, g);
+    }
+    if (!g.zone) {
+      const z = zoneCountry(ev.srcZone);
+      if (z) g.zone = z;
     }
     g.c += 1;
     g.bytes += (ev.bytesSent || 0) + (ev.bytesRcvd || 0);
@@ -133,6 +146,7 @@ export function buildBehaviorReport(params: {
     if (!remote) continue;
     const dst = remote.ip;
     const lookup = lookupOf(dst);
+    const country = lookup.country || (inbound ? zoneCountry(g.zone) : null);
     const blocked = g.blocked;
     const threat = lookup.threats.length > 0;
 
@@ -143,7 +157,7 @@ export function buildBehaviorReport(params: {
 
     let acc = ips.get(dst);
     if (!acc && ips.size < MAX_IPS_TRACKED) {
-      acc = { ip: dst, lookup, connections: 0, blocked: 0, bytes: 0, sources: new Map(), lastSeen: null };
+      acc = { ip: dst, lookup, connections: 0, blocked: 0, bytes: 0, sources: new Map(), lastSeen: null, fallbackCountry: country };
       ips.set(dst, acc);
     }
     if (acc) {
@@ -156,13 +170,13 @@ export function buildBehaviorReport(params: {
       if (g.last && (!acc.lastSeen || g.last > acc.lastSeen)) acc.lastSeen = g.last;
     }
 
-    if (!lookup.country) {
+    if (!country) {
       unknownConnections += g.c;
     } else {
-      let c = countries.get(lookup.country);
+      let c = countries.get(country);
       if (!c) {
         c = {
-          code: lookup.country,
+          code: country,
           connections: 0,
           blocked: 0,
           bytes: 0,
@@ -171,7 +185,7 @@ export function buildBehaviorReport(params: {
           ipSet: new Set(),
           threatSet: new Set(),
         };
-        countries.set(lookup.country, c);
+        countries.set(country, c);
       }
       c.connections += g.c;
       if (blocked) c.blocked += g.c;
@@ -190,10 +204,11 @@ export function buildBehaviorReport(params: {
     const ms = seen ? Date.parse(seen) : NaN;
     if (!Number.isFinite(ms) || ms <= flowCutoff || recent.length >= 20_000) continue;
     const lookup = lookupOf(remote.ip);
-    if (!lookup.country) continue;
+    const flowCountry = lookup.country || (inbound ? zoneCountry(ev.srcZone) : null);
+    if (!flowCountry) continue;
     recent.push({
       at: seen as string,
-      country: lookup.country,
+      country: flowCountry,
       blocked: isBlocked(ev.action),
       threat: lookup.threats.length > 0,
       ms,
@@ -206,7 +221,7 @@ export function buildBehaviorReport(params: {
 
   const toIp = (a: IpAcc): BehaviorIp => ({
     ip: a.ip,
-    country: a.lookup.country,
+    country: a.lookup.country || a.fallbackCountry || null,
     asn: a.lookup.asn,
     asnOrg: a.lookup.asnOrg,
     connections: a.connections,

@@ -5,7 +5,7 @@ import { formatBytes } from '../../shared/destinations.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
 import { WorldMap, type FlowBatch, type MapMode } from './WorldMap.tsx';
-import { BehaviorTv, CountryDrawer, ReplayBar, RiskRing, TvButton, riskScore, trendByCountry, type BehaviorSnapshot } from './BehaviorExtras.tsx';
+import { ActivityClock, BehaviorTv, CountryDrawer, ReplayBar, RiskRing, TvButton, riskScore, trendByCountry, type BehaviorSnapshot } from './BehaviorExtras.tsx';
 import { isPortFilterValid, PortChip, PortFilterInput, PortsRanking } from './PortsPanel.tsx';
 
 const Globe3D = lazy(() =>
@@ -375,6 +375,8 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois }: B
           </p>
         </section>
       )}
+
+      <ActivityClock vendor={vendor} minutes={minutes} refreshToken={refreshToken} unit={vendor === 'aws' ? 'requisições' : 'conexões'} />
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <div className="glass-card overflow-hidden p-3 col-span-2 md:col-span-1 grid place-items-center" style={{ ['--glow' as string]: riskColor }}>

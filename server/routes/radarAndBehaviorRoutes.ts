@@ -297,6 +297,52 @@ export function registerRadarAndBehaviorRoutes(opts: RadarAndBehaviorRoutesOptio
     })
   );
 
+  // Relógio de atividade: eventos por hora do dia no período (banco quando a memória não cobre)
+  router.get(
+    '/behavior/hourly',
+    asyncRoute(async (req, res) => {
+      const site = siteFor(req);
+      const minutes = radarMinutes(req);
+      const tz = Math.max(-840, Math.min(840, Math.round(Number(req.query.tz) || 0)));
+      const sinceIso =
+        minutes > 0 ? new Date(Date.now() - minutes * 60 * 1000).toISOString() : undefined;
+      const oldestInMemory =
+        site.syslogs.length > 0 ? site.syslogs[site.syslogs.length - 1]?.ingestedAt : null;
+      const needDb =
+        usePg &&
+        (minutes === 0 ||
+          site.syslogs.length >= memoryWindow ||
+          (!!oldestInMemory && !!sinceIso && oldestInMemory > sinceIso));
+      let hours: Array<{ hour: number; total: number; blocked: number }> | null = null;
+      let dataSource: 'memory' | 'database' = 'memory';
+      if (needDb) {
+        const agg = await cachedAggregate(`hourly|${site.id}|${minutes}|${tz}`, aggTtl(minutes), async () => {
+          const rows = await pgStore.aggregateHourOfDay(site.id, sinceIso ?? new Date(0).toISOString(), tz);
+          return { rows: rows ?? [], timedOut: rows === null };
+        });
+        if (!agg.timedOut) {
+          hours = agg.rows;
+          dataSource = 'database';
+        }
+      }
+      if (!hours) {
+        const acc = Array.from({ length: 24 }, (_, hour) => ({ hour, total: 0, blocked: 0 }));
+        for (const ev of site.syslogs) {
+          if (ev.action === 'system') continue;
+          const iso = ev.timestamp || ev.ingestedAt;
+          const ms = iso ? Date.parse(iso) : NaN;
+          if (!Number.isFinite(ms) || (sinceIso && ms < Date.parse(sinceIso))) continue;
+          const h = new Date(ms - tz * 60_000).getUTCHours();
+          acc[h].total += 1;
+          if (ev.action === 'drop' || ev.action === 'deny' || ev.action === 'reset') acc[h].blocked += 1;
+        }
+        hours = acc;
+      }
+      const full = Array.from({ length: 24 }, (_, hour) => hours?.find((x) => x.hour === hour) ?? { hour, total: 0, blocked: 0 });
+      res.json({ hours: full, minutes, dataSource });
+    })
+  );
+
   router.post(
     '/behavior/intel/update',
     asyncRoute(async (_req, res) => {

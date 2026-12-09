@@ -5,6 +5,7 @@ import {
   aggregateBehaviorDb,
   aggregateCategorySummaryDb,
   aggregateFacetsDb,
+  aggregateHourOfDayDb,
   aggregateHttpInsightsDb,
   aggregatePortsDb,
   aggregateRadarDb,
@@ -1293,6 +1294,11 @@ export class PostgresStore {
   /** Conexões agregadas sobre todo o período para o Behavior. */
   async aggregateBehavior(siteId: string, sinceIso: string, groupLimit = 100_000) {
     return aggregateBehaviorDb(this.getPool(), siteId, sinceIso, groupLimit);
+  }
+
+  /** Atividade por hora do dia para o relógio do Behavior (null se estourou o tempo). */
+  async aggregateHourOfDay(siteId: string, sinceIso: string, tzOffsetMin: number) {
+    return aggregateHourOfDayDb(this.getPool(), siteId, sinceIso, tzOffsetMin);
   }
 
   /** Conexões agregadas para os radares de Destinos e Origens. */

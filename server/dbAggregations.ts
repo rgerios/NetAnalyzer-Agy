@@ -129,6 +129,7 @@ export async function aggregateBehaviorDb(
     c: number;
     bytes: number;
     last: string | null;
+    zone?: string;
   }>;
   capped: boolean;
   timedOut: boolean;
@@ -150,7 +151,8 @@ export async function aggregateBehaviorDb(
               COALESCE(payload_json->>'dstPort', '') AS port,
               (action IN ('drop','deny','reset')) AS blocked,
               count(*)::bigint AS c, sum(${bytes('bytesSent')} + ${bytes('bytesRcvd')})::bigint AS bytes,
-              max(event_at) AS last
+              max(event_at) AS last,
+              max(NULLIF(NULLIF(payload_json->>'srcZone', '-'), '')) FILTER (WHERE length(payload_json->>'srcZone') = 2) AS zone
          FROM syslogs
         WHERE site_id = $1 AND event_at >= $2 AND action <> 'system'
           AND COALESCE(payload_json->>'dstIp', '') NOT IN ('', '-')
@@ -169,6 +171,7 @@ export async function aggregateBehaviorDb(
         c: Number(r.c),
         bytes: Number(r.bytes ?? 0),
         last: r.last ? new Date(r.last).toISOString() : null,
+        zone: r.zone ? String(r.zone) : undefined,
       })),
       capped,
       timedOut: false,
@@ -722,4 +725,38 @@ function untilSql(untilIso?: string): string {
   if (!untilIso) return '';
   const ms = Date.parse(untilIso);
   return Number.isFinite(ms) ? ` AND event_at <= '${new Date(ms).toISOString()}'` : '';
+}
+
+/**
+ * Atividade por hora do dia (0-23, no fuso do navegador) sobre o período: alimenta o relógio do Behavior.
+ * `tzOffsetMin` é o deslocamento do fuso em minutos a oeste de UTC (Date.getTimezoneOffset).
+ */
+export async function aggregateHourOfDayDb(
+  pool: Pool,
+  siteId: string,
+  sinceIso: string,
+  tzOffsetMin: number
+): Promise<Array<{ hour: number; total: number; blocked: number }> | null> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN READ ONLY');
+    await client.query('SET LOCAL statement_timeout = 20000');
+    const res = await client.query(
+      `SELECT extract(hour FROM (event_at AT TIME ZONE 'UTC') - make_interval(mins => $3::int))::int AS h,
+              count(*)::bigint AS total,
+              (count(*) FILTER (WHERE action IN ('drop','deny','reset')))::bigint AS blocked
+         FROM syslogs
+        WHERE site_id = $1 AND event_at >= $2 AND action <> 'system'
+        GROUP BY 1`,
+      [siteId, sinceIso, Math.round(tzOffsetMin)]
+    );
+    await client.query('COMMIT');
+    return res.rows.map((r) => ({ hour: Number(r.h), total: Number(r.total), blocked: Number(r.blocked) }));
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    if ((err as { code?: string }).code === '57014') return null;
+    throw err;
+  } finally {
+    client.release();
+  }
 }
