@@ -207,6 +207,29 @@ SERVER_IPS="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.
 SERVER_HOSTNAME="$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)"
 ensure_env FRONTEND_HTTPS_PORT "${DEF_HTTPS}"
 ensure_env TLS_IPS "${SERVER_IPS}"
+# IP público (EC2/nuvem não mostra o IP público nas interfaces): PUBLIC_IP=... força um valor
+detect_public_ip() {
+  if [ -n "${PUBLIC_IP:-}" ]; then printf '%s' "$PUBLIC_IP"; return; fi
+  command -v curl >/dev/null 2>&1 || return 0
+  local tok ip
+  tok="$(curl -fsS -m 2 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' 2>/dev/null || true)"
+  ip="$(curl -fsS -m 2 ${tok:+-H "X-aws-ec2-metadata-token: $tok"} http://169.254.169.254/latest/meta-data/public-ipv4 2>/dev/null || true)"
+  [ -z "$ip" ] && ip="$(curl -fsS -m 2 -H 'Metadata-Flavor: Google' http://169.254.169.254/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip 2>/dev/null || true)"
+  [ -z "$ip" ] && ip="$(curl -fsS -m 2 -H 'Metadata: true' 'http://169.254.169.254/metadata/instance/network/interface/0/ipv4/ipAddress/0/publicIpAddress?api-version=2021-02-01&format=text' 2>/dev/null || true)"
+  printf '%s' "$ip" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || true
+}
+PUBLIC_IP_FOUND="$(detect_public_ip)"
+if [ -n "$PUBLIC_IP_FOUND" ]; then
+  CUR_TLS_IPS="$(grep -E '^TLS_IPS=' .env | head -1 | cut -d= -f2-)"
+  case ",$CUR_TLS_IPS," in
+    *",$PUBLIC_IP_FOUND,"*) ;;
+    *)
+      NEW_TLS_IPS="${CUR_TLS_IPS:+$CUR_TLS_IPS,}$PUBLIC_IP_FOUND"
+      sed -i.bak "s/^TLS_IPS=.*/TLS_IPS=${NEW_TLS_IPS}/" .env && rm -f .env.bak
+      info "IP público ${PUBLIC_IP_FOUND} incluído no certificado HTTPS (TLS_IPS)"
+      ;;
+  esac
+fi
 ensure_env TLS_HOSTNAMES "${SERVER_HOSTNAME}"
 # Portainer (monitoramento dos containers): acessível de qualquer IP, usuário e senha gerados na instalação
 ensure_env PORTAINER_BIND "0.0.0.0"
@@ -370,7 +393,7 @@ fi
 # 6. Resumo
 # ---------------------------------------------------------------------------
 SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
-SERVER_IP="${SERVER_IP:-IP_DO_SERVIDOR}"
+SERVER_IP="${PUBLIC_IP_FOUND:-${SERVER_IP:-IP_DO_SERVIDOR}}"
 
 info "NetAnalyzer no ar — ambiente ${ENV_LABEL}"
 CA_FINGERPRINT="$($DOCKER compose exec -T frontend openssl x509 -in /etc/nginx/certs/ca.crt -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 || true)"
