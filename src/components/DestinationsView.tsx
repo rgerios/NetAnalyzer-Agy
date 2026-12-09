@@ -137,8 +137,14 @@ export function DestinationsView({ vendor, refreshToken, onInvestigate, onGoToCo
     const controller = new AbortController();
     void load(controller.signal);
     // Atualiza sozinho: os nomes do DNS reverso chegam em segundo plano
+    // Um pedido por vez: se o anterior ainda não voltou, pula este ciclo
+    let busy = false;
     const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') void load(controller.signal);
+      if (busy || document.visibilityState !== 'visible') return;
+      busy = true;
+      void load(controller.signal).finally(() => {
+        busy = false;
+      });
     }, 10000);
     return () => {
       controller.abort();

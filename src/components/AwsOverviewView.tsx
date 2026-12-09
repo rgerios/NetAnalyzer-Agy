@@ -34,24 +34,32 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
   const [cats, setCats] = useState<CategorySummary[]>([]);
   const [tl, setTl] = useState<Array<{ t: string; allowed: number; blocked: number }>>([]);
   const [busy, setBusy] = useState(true);
+  const [catsLoaded, setCatsLoaded] = useState(false);
 
   useEffect(() => {
     let alive = true;
     setBusy(true);
-    Promise.all([
-      fetch(vendorApiUrl(vendor, `/access-report?minutes=${minutes}`)).then((r) => (r.ok ? (r.json() as Promise<AccessReportData>) : null)),
-      fetch(vendorApiUrl(vendor, '/cloud/config')).then((r) => (r.ok ? (r.json() as Promise<AwsSiteConfigPublic>) : null)),
-      fetch(vendorApiUrl(vendor, `/cloud/summary?minutes=${minutes}`)).then((r) => (r.ok ? (r.json() as Promise<{ rows: CategorySummary[]; timeline: Array<{ t: string; allowed: number; blocked: number }> }>) : null)),
-    ])
-      .then(([rep, cfg, ins]) => {
+    setCatsLoaded(false);
+    // Cada bloco aparece assim que o seu pedido volta: a configuração (fontes) é instantânea e não
+    // espera os agregados do período, que podem demorar com o disco ocupado.
+    fetch(vendorApiUrl(vendor, '/cloud/config'))
+      .then((r) => (r.ok ? (r.json() as Promise<AwsSiteConfigPublic>) : null))
+      .then((cfg) => alive && cfg && setConfig(cfg))
+      .catch(() => undefined);
+    const summary = fetch(vendorApiUrl(vendor, `/cloud/summary?minutes=${minutes}`))
+      .then((r) => (r.ok ? (r.json() as Promise<{ rows: CategorySummary[]; timeline: Array<{ t: string; allowed: number; blocked: number }> }>) : null))
+      .then((ins) => {
         if (!alive) return;
-        setReport(rep);
-        setConfig(cfg);
         setCats(ins?.rows ?? []);
         setTl(ins?.timeline ?? []);
+        setCatsLoaded(true);
       })
-      .catch(() => undefined)
-      .finally(() => alive && setBusy(false));
+      .catch(() => undefined);
+    const access = fetch(vendorApiUrl(vendor, `/access-report?minutes=${minutes}`))
+      .then((r) => (r.ok ? (r.json() as Promise<AccessReportData>) : null))
+      .then((rep) => alive && setReport(rep))
+      .catch(() => undefined);
+    Promise.all([summary, access]).finally(() => alive && setBusy(false));
     return () => {
       alive = false;
     };
@@ -143,9 +151,9 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
               style={{ ['--glow' as string]: id === 'alb' ? '#3b82f6' : id === 'vpcflow' ? '#14b8a6' : '#ff9900' }}
             >
               <div className="eyebrow">{label}</div>
-              <div className="text-4xl font-bold tabular-nums tracking-tight mt-1 text-[var(--fw-heading)]">{nf(c?.events ?? 0)}</div>
+              <div className="text-4xl font-bold tabular-nums tracking-tight mt-1 text-[var(--fw-heading)]">{catsLoaded ? nf(c?.events ?? 0) : '…'}</div>
               <div className="text-[11px] text-[var(--fw-text-muted)]">
-                {c ? `${nf(bad)} ${id === 'alb' ? 'erros 5xx' : id === 'waf' ? 'bloqueios' : 'rejeitados'}` : 'Sem eventos no período'}
+                {!catsLoaded ? 'carregando…' : c ? `${nf(bad)} ${id === 'alb' ? 'erros 5xx' : id === 'waf' ? 'bloqueios' : 'rejeitados'}` : 'Sem eventos no período'}
               </div>
             </button>
           );
@@ -153,7 +161,7 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <Stat label="Eventos no período" value={(report?.analyzedEvents ?? 0).toLocaleString('pt-BR')} sub={t ? `${t.sources.toLocaleString('pt-BR')} origens distintas` : undefined} />
+        <Stat label="Eventos no período" value={report ? report.analyzedEvents.toLocaleString('pt-BR') : busy ? '…' : '0'} sub={t ? `${t.sources.toLocaleString('pt-BR')} origens distintas` : undefined} />
         <Stat
           label="Bloqueados"
           value={`${blockedPct.toFixed(1)}%`}
@@ -164,8 +172,8 @@ export function AwsOverviewView({ vendor, overview, loading, refreshToken, onNav
         <Stat label="Dados" value={formatBytes(t?.totalBytes ?? 0)} sub={t ? `${t.avgMbps.toLocaleString('pt-BR')} Mbps médios` : undefined} />
         <Stat
           label="Fontes de log"
-          value={`${active}/${sources.length}`}
-          sub={failing ? `${failing} com erro` : sources.length ? (active === 0 ? 'todas pausadas' : 'todas respondendo') : 'nenhuma cadastrada'}
+          value={config ? `${active}/${sources.length}` : '…'}
+          sub={!config ? 'carregando…' : failing ? `${failing} com erro` : sources.length ? (active === 0 ? 'todas pausadas' : 'todas respondendo') : 'nenhuma cadastrada'}
           tone={failing ? 'bad' : undefined}
         />
       </div>

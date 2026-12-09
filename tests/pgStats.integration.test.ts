@@ -436,6 +436,17 @@ describe('resumo por hora das conexões (syslog_flow_hourly)', { skip: !URL }, (
     await store.backfillFlowRollup();
     const again = await store.aggregateBehaviorRollup(FSITE, since);
     assert.deepEqual(norm(again!.groups), norm(raw.groups));
+
+    // radar (Destinos/Origens): mesmas linhas da agregação crua, também com filtro de origem
+    const rn = (rows: Array<{ src: string; srcZone: string; user: string; dst: string; host: string; proto: string; port: string; app: string; blocked: boolean; c: number; bytes: number }>) =>
+      rows.map((r) => `${r.src}|${r.srcZone}|${r.user}|${r.dst}|${r.host}|${r.proto}|${r.port}|${r.app}|${r.blocked}|${r.c}|${r.bytes}`).sort();
+    const radarRolled = await store.aggregateRadarRollup(FSITE, since);
+    const radarRaw = await store.aggregateRadar(FSITE, since);
+    assert.ok(radarRolled);
+    assert.deepEqual(rn(radarRolled.rows), rn(radarRaw.rows));
+    const f1 = await store.aggregateRadarRollup(FSITE, since, { srcLike: '10.0.0.9' });
+    const f2 = await store.aggregateRadar(FSITE, since, { srcLike: '10.0.0.9' });
+    assert.deepEqual(rn(f1!.rows), rn(f2.rows));
   });
 
   it('relógio por hora a partir dos contadores bate com a contagem crua', async () => {

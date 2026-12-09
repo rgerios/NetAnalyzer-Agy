@@ -9,6 +9,8 @@ import {
   aggregateHttpInsightsDb,
   aggregatePortsDb,
   aggregateRadarDb,
+  APPCAT_HINT_SQL,
+  HOST_HINT_SQL,
 } from './dbAggregations.ts';
 import { extractDestinationHints } from '../shared/destinations.ts';
 import fs from 'node:fs/promises';
@@ -75,6 +77,21 @@ const FLOW_SELECT = `date_trunc('hour', event_at) AS b,
        max(event_at) AS last_at,
        max(NULLIF(NULLIF(payload_json->>'srcZone', '-'), '')) FILTER (WHERE length(payload_json->>'srcZone') = 2) AS zone`;
 const FLOW_WHERE = `action <> 'system' AND COALESCE(payload_json->>'dstIp', '') NOT IN ('', '-')`;
+const RADAR_SELECT = `date_trunc('hour', event_at) AS b,
+       COALESCE(payload_json->>'srcIp', '') AS src, COALESCE(payload_json->>'srcZone', '') AS zone,
+       COALESCE(payload_json->>'user', '') AS usr, payload_json->>'dstIp' AS dst,
+       ${HOST_HINT_SQL} AS host, ${APPCAT_HINT_SQL} AS appcat,
+       COALESCE(payload_json->>'protocol', '') AS proto, COALESCE(payload_json->>'dstPort', '') AS port,
+       COALESCE(payload_json->>'appName', '') AS app,
+       (action IN ('drop','deny','reset')) AS blk,
+       count(*)::bigint AS c,
+       sum(${FLOW_NUM('bytesSent')} + ${FLOW_NUM('bytesRcvd')})::bigint AS bytes,
+       max(event_at) AS last_at`;
+const RADAR_COLS = 'b, src, zone, usr, dst, host, appcat, proto, port, app, blk';
+const RADAR_UPSERT = `ON CONFLICT (site_id, bucket, src, zone, usr, dst, host, appcat, proto, port, app, blocked) DO UPDATE SET
+               c = syslog_radar_hourly.c + EXCLUDED.c,
+               bytes = syslog_radar_hourly.bytes + EXCLUDED.bytes,
+               last_at = GREATEST(syslog_radar_hourly.last_at, EXCLUDED.last_at)`;
 const FLOW_UPSERT = `ON CONFLICT (site_id, bucket, src, dst, proto, port, blocked) DO UPDATE SET
                c = syslog_flow_hourly.c + EXCLUDED.c,
                bytes = syslog_flow_hourly.bytes + EXCLUDED.bytes,
@@ -490,6 +507,26 @@ export class PostgresStore {
         PRIMARY KEY (site_id, bucket, src, dst, proto, port, blocked)
       );
 
+      -- Mesmo resumo com as dimensões dos radares de Destinos/Origens (zona, usuário, host, app)
+      CREATE TABLE IF NOT EXISTS syslog_radar_hourly (
+        site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+        bucket TIMESTAMPTZ NOT NULL,
+        src TEXT NOT NULL,
+        zone TEXT NOT NULL,
+        usr TEXT NOT NULL,
+        dst TEXT NOT NULL,
+        host TEXT NOT NULL,
+        appcat TEXT NOT NULL,
+        proto TEXT NOT NULL,
+        port TEXT NOT NULL,
+        app TEXT NOT NULL,
+        blocked BOOLEAN NOT NULL,
+        c BIGINT NOT NULL DEFAULT 0,
+        bytes BIGINT NOT NULL DEFAULT 0,
+        last_at TIMESTAMPTZ,
+        PRIMARY KEY (site_id, bucket, src, zone, usr, dst, host, appcat, proto, port, app, blocked)
+      );
+
       -- live_from: a partir de quando a ingestão alimenta o resumo; backfill_done: linhas anteriores já somadas
       CREATE TABLE IF NOT EXISTS syslog_flow_state (
         site_id TEXT PRIMARY KEY REFERENCES sites(id) ON DELETE CASCADE,
@@ -527,6 +564,18 @@ export class PostgresStore {
       ALTER TABLE syslog_counters SET (fillfactor = 70);
       ALTER TABLE syslog_hourly SET (fillfactor = 70);
       ALTER TABLE syslog_flow_hourly SET (fillfactor = 80);
+      ALTER TABLE syslog_radar_hourly SET (fillfactor = 80);
+
+      -- Versão 2 do resumo (inclui o radar): recomeça o backfill do zero, uma única vez
+      ALTER TABLE syslog_flow_state ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1;
+      DO $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM syslog_flow_state WHERE version < 2) THEN
+          TRUNCATE syslog_flow_hourly, syslog_radar_hourly;
+          UPDATE syslog_flow_state SET live_from = now(), backfill_done = false, backfill_cursor = NULL, version = 2;
+        END IF;
+      END $$;
+      ALTER TABLE syslog_flow_state ALTER COLUMN version SET DEFAULT 2;
     `);
 
     // Índice trigram acelera a busca textual em milhões de linhas. Requer a extensão
@@ -1106,6 +1155,18 @@ export class PostgresStore {
               ORDER BY b, src, dst, proto, port, blk
              ${FLOW_UPSERT}
              RETURNING 1
+           ), rl AS (
+             SELECT ${RADAR_SELECT}
+               FROM ins
+              WHERE event_at IS NOT NULL AND ${FLOW_WHERE}
+                AND ($${values.length + 1}::boolean OR ingested_at >= $${values.length + 2}::timestamptz)
+              GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
+           ), ur AS (
+             INSERT INTO syslog_radar_hourly (site_id, bucket, src, zone, usr, dst, host, appcat, proto, port, app, blocked, c, bytes, last_at)
+             SELECT $1::text, ${RADAR_COLS}, c, bytes, last_at FROM rl
+              ORDER BY ${RADAR_COLS}
+             ${RADAR_UPSERT}
+             RETURNING 1
            )
            SELECT COALESCE(json_agg(h), '[]'::json) AS hourly FROM h`,
           [...values, flowState.done, flowState.liveFrom]
@@ -1176,6 +1237,7 @@ export class PostgresStore {
       await client.query('DELETE FROM syslog_counters WHERE site_id = $1', [siteId]);
       await client.query('DELETE FROM syslog_hourly WHERE site_id = $1', [siteId]);
       await client.query('DELETE FROM syslog_flow_hourly WHERE site_id = $1', [siteId]);
+      await client.query('DELETE FROM syslog_radar_hourly WHERE site_id = $1', [siteId]);
       await client.query(
         `UPDATE syslog_flow_state SET live_from = now(), backfill_done = true WHERE site_id = $1`,
         [siteId]
@@ -1220,10 +1282,12 @@ export class PostgresStore {
     );
     const edgeMs = oldest.rows[0]?.t ? new Date(oldest.rows[0].t).getTime() : Date.parse(cutoffIso);
     if (Number.isFinite(edgeMs)) {
-      await pool.query(
-        `DELETE FROM syslog_flow_hourly WHERE site_id = $1 AND bucket < date_trunc('hour', $2::timestamptz)`,
-        [siteId, new Date(edgeMs).toISOString()]
-      );
+      for (const table of ['syslog_flow_hourly', 'syslog_radar_hourly']) {
+        await pool.query(
+          `DELETE FROM ${table} WHERE site_id = $1 AND bucket < date_trunc('hour', $2::timestamptz)`,
+          [siteId, new Date(edgeMs).toISOString()]
+        );
+      }
     }
     return purged;
   }
@@ -1572,6 +1636,20 @@ export class PostgresStore {
                ${FLOW_UPSERT}`,
               [siteId, new Date(lower).toISOString(), upperIso]
             );
+            await client.query(
+              `WITH rl AS (
+                 SELECT ${RADAR_SELECT}
+                   FROM syslogs
+                  WHERE site_id = $1 AND ingested_at >= $2 AND ingested_at < $3
+                    AND event_at IS NOT NULL AND ${FLOW_WHERE}
+                  GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
+               )
+               INSERT INTO syslog_radar_hourly (site_id, bucket, src, zone, usr, dst, host, appcat, proto, port, app, blocked, c, bytes, last_at)
+               SELECT $1::text, ${RADAR_COLS}, c, bytes, last_at FROM rl
+                ORDER BY ${RADAR_COLS}
+               ${RADAR_UPSERT}`,
+              [siteId, new Date(lower).toISOString(), upperIso]
+            );
             await client.query('UPDATE syslog_flow_state SET backfill_cursor = $2 WHERE site_id = $1', [
               siteId,
               new Date(lower).toISOString(),
@@ -1637,6 +1715,60 @@ export class PostgresStore {
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
       if ((err as { code?: string }).code === '57014') return { groups: [], capped: false, timedOut: true };
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Radares de Destinos/Origens a partir do resumo por hora (mesmo formato de aggregateRadar). */
+  async aggregateRadarRollup(siteId: string, sinceIso: string, options: { srcLike?: string; groupLimit?: number } = {}) {
+    const coveredFrom = await this.flowRollupCoveredFrom(siteId);
+    const sinceHourMs = Math.floor(Date.parse(sinceIso) / 3_600_000) * 3_600_000;
+    if (coveredFrom === null || !(sinceHourMs >= coveredFrom)) return null;
+    const limit = options.groupLimit ?? 150_000;
+    const params: unknown[] = [siteId, sinceIso];
+    let srcFilter = '';
+    if (options.srcLike) {
+      params.push(`%${options.srcLike.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+      srcFilter = `AND LOWER(src) LIKE $${params.length}`;
+    }
+    params.push(limit + 1);
+    const client = await this.getPool().connect();
+    try {
+      await client.query('BEGIN READ ONLY');
+      await client.query('SET LOCAL statement_timeout = 30000');
+      const res = await client.query(
+        `SELECT src, zone, usr, dst, host, appcat, proto, port, app, blocked,
+                sum(c)::bigint AS c, sum(bytes)::bigint AS bytes, max(last_at) AS last
+           FROM syslog_radar_hourly
+          WHERE site_id = $1 AND bucket >= date_trunc('hour', $2::timestamptz) ${srcFilter}
+          GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 ORDER BY c DESC LIMIT $${params.length}`,
+        params
+      );
+      await client.query('COMMIT');
+      return {
+        rows: res.rows.slice(0, limit).map((r) => ({
+          src: String(r.src),
+          srcZone: String(r.zone),
+          user: String(r.usr),
+          dst: String(r.dst),
+          host: String(r.host ?? ''),
+          appCategory: String(r.appcat ?? ''),
+          proto: String(r.proto),
+          port: String(r.port),
+          app: String(r.app),
+          blocked: Boolean(r.blocked),
+          c: Number(r.c),
+          bytes: Number(r.bytes ?? 0),
+          last: r.last ? new Date(r.last).toISOString() : null,
+        })),
+        capped: res.rows.length > limit,
+        timedOut: false,
+      };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if ((err as { code?: string }).code === '57014') return { rows: [], capped: false, timedOut: true };
       throw err;
     } finally {
       client.release();

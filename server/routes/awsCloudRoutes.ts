@@ -256,7 +256,14 @@ export function registerAwsCloudRoutes(opts: AwsCloudRoutesOptions): void {
    */
   function needsDb(site: FirewallSiteRecord, sinceIso?: string): boolean {
     if (!usePg) return false;
-    if (!sinceIso || site.syslogs.length === 0 || site.syslogs.length >= memoryWindow) return true;
+    if (!sinceIso || site.syslogs.length === 0) return true;
+    if (site.syslogs.length >= memoryWindow) {
+      // Memória cheia: eventos já descartados foram recebidos antes do mais antigo que sobrou. Como a
+      // AWS entrega com até ~10 min de atraso, eles só podem pertencer ao período se esse recebimento
+      // for posterior a (início - 15 min); caso contrário a memória cobre o período inteiro.
+      const oldestIngest = site.syslogs[site.syslogs.length - 1]?.ingestedAt;
+      if (!oldestIngest || Date.parse(oldestIngest) > Date.parse(sinceIso) - 15 * 60_000) return true;
+    }
     let oldest = Number.POSITIVE_INFINITY;
     for (const ev of site.syslogs) {
       const t = resolveEventTimeMs(ev);

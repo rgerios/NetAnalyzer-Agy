@@ -11,8 +11,8 @@ function rawKv(key: string): string {
   return `CASE WHEN position('${key}=' in ${raw}) > 0 THEN COALESCE(substring(${raw} from '\\m${key}="([^"]*)"'), substring(${raw} from '\\m${key}=([^" ]+)')) END`;
 }
 
-const HOST_HINT_SQL = `COALESCE(${['dstname', 'dst_name', 'dsthost', 'hostname', 'dstdomain', 'fqdn', 'domain', 'url'].map(rawKv).join(', ')}, '')`;
-const APPCAT_HINT_SQL = `COALESCE(${['appcat', 'catdesc'].map(rawKv).join(', ')}, '')`;
+export const HOST_HINT_SQL = `COALESCE(${['dstname', 'dst_name', 'dsthost', 'hostname', 'dstdomain', 'fqdn', 'domain', 'url'].map(rawKv).join(', ')}, '')`;
+export const APPCAT_HINT_SQL = `COALESCE(${['appcat', 'catdesc'].map(rawKv).join(', ')}, '')`;
 
 /**
  * Agregação para o relatório de acessos: agrupa no banco (sem trazer milhões de linhas ao Node).

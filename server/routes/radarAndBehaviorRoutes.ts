@@ -113,11 +113,14 @@ export function registerRadarAndBehaviorRoutes(opts: RadarAndBehaviorRoutesOptio
     sinceIso: string | undefined,
     srcLike: string
   ) {
-    return cachedAggregate(`radar|${siteId}|${minutes}|${srcLike}`, aggTtl(minutes), () =>
-      pgStore.aggregateRadar(siteId, sinceIso ?? new Date(0).toISOString(), {
-        srcLike: srcLike || undefined,
-      })
-    );
+    return cachedAggregate(`radar|${siteId}|${minutes}|${srcLike}`, aggTtl(minutes), async () => {
+      const since = sinceIso ?? new Date(0).toISOString();
+      if (minutes === 0 || minutes >= 360) {
+        const rolled = await pgStore.aggregateRadarRollup(siteId, since, { srcLike: srcLike || undefined });
+        if (rolled && !rolled.timedOut) return rolled;
+      }
+      return pgStore.aggregateRadar(siteId, since, { srcLike: srcLike || undefined });
+    });
   }
 
   async function loadRadarRows(
