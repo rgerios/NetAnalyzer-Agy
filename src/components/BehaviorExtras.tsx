@@ -581,7 +581,26 @@ export function TvButton({ onClick }: { onClick: () => void }) {
 // Relógio de atividade: volume por hora do dia (0-23, no seu fuso)
 // ---------------------------------------------------------------------------
 
-export function ActivityClock({ vendor, minutes, refreshToken, unit = 'conexões' }: { vendor: FirewallVendor; minutes: number; refreshToken: number; unit?: string }) {
+const CLOCK_SPANS = [
+  { id: '24h', label: '24h', minutes: 1440 },
+  { id: '7d', label: '7 dias', minutes: 10080 },
+  { id: '30d', label: '30 dias', minutes: 43200 },
+] as const;
+
+export function ActivityClock({ vendor, refreshToken, unit = 'conexões' }: { vendor: FirewallVendor; minutes?: number; refreshToken: number; unit?: string }) {
+  const [span, setSpan] = useState<(typeof CLOCK_SPANS)[number]['id']>(() => {
+    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('fwaudit:clock-span') : null;
+    return CLOCK_SPANS.some((s) => s.id === saved) ? (saved as (typeof CLOCK_SPANS)[number]['id']) : '24h';
+  });
+  const minutes = CLOCK_SPANS.find((s) => s.id === span)!.minutes;
+  const pickSpan = (id: (typeof CLOCK_SPANS)[number]['id']) => {
+    setSpan(id);
+    try {
+      localStorage.setItem('fwaudit:clock-span', id);
+    } catch {
+      /* ignore */
+    }
+  };
   const [data, setData] = useState<BehaviorHourly | null>(null);
   const [error, setError] = useState(false);
   const [hover, setHover] = useState<number | null>(null);
@@ -626,7 +645,22 @@ export function ActivityClock({ vendor, minutes, refreshToken, unit = 'conexões
     <section className="glass-card overflow-hidden p-4" style={{ ['--glow' as string]: '#a78bfa' }} aria-label="Relógio de atividade">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="eyebrow">Relógio de atividade</h3>
-        <span className="text-[11px] text-[var(--fw-text-subtle)]">{data?.dataSource === 'database' ? 'banco' : 'memória'} · fuso do navegador</span>
+        <div className="flex items-center gap-2">
+          <div className="flex gap-1" role="group" aria-label="Período do relógio">
+            {CLOCK_SPANS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => pickSpan(s.id)}
+                aria-pressed={span === s.id}
+                className={`rounded-full px-2.5 py-0.5 text-[11px] transition ${span === s.id ? 'bg-[#a78bfa]/20 text-[var(--fw-heading)] ring-1 ring-[#a78bfa]/50' : 'text-[var(--fw-text-subtle)] hover:text-[var(--fw-text-body)]'}`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <span className="text-[11px] text-[var(--fw-text-subtle)]">{data?.dataSource === 'database' ? 'banco' : 'memória'} · fuso do navegador</span>
+        </div>
       </div>
       {error ? (
         <p className="mt-3 text-xs text-red-500">Não foi possível carregar a atividade por hora.</p>
