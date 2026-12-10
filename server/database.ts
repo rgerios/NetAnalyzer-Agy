@@ -150,6 +150,8 @@ export function decodeSyslogCursor(raw: unknown): { at: string; id: string } | u
   }
 }
 
+const FULL_IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+
 /** Monta o WHERE da busca de syslogs. As primeiras `baseCount` condições são firewall, período e cursor. */
 export function buildSyslogWhere(siteId: string, q: Omit<SyslogQuery, 'limit' | 'offset'>): { where: string[]; params: unknown[]; baseCount: number } {
   const where: string[] = ['site_id = $1'];
@@ -196,15 +198,19 @@ export function buildSyslogWhere(siteId: string, q: Omit<SyslogQuery, 'limit' | 
     params.push(like(q.search));
     where.push(`search_text LIKE $${params.length}`);
   }
-  if (q.srcIp) {
-    params.push(like(q.srcIp));
-    where.push(`search_text LIKE $${params.length}`);
-    where.push(`LOWER(COALESCE(payload_json->>'srcIp', '')) LIKE $${params.length}`);
-  }
-  if (q.dstIp) {
-    params.push(like(q.dstIp));
-    where.push(`search_text LIKE $${params.length}`);
-    where.push(`LOWER(COALESCE(payload_json->>'dstIp', '')) LIKE $${params.length}`);
+  // IPv4 completo: igualdade (usa o índice por IP e não varre o índice de texto inteiro, que para um
+  // IP interno muito ativo vira milhões de linhas e estourava o tempo). Parcial: continua por texto.
+  for (const [field, value] of [['srcIp', q.srcIp], ['dstIp', q.dstIp]] as const) {
+    if (!value) continue;
+    const ip = value.trim();
+    if (FULL_IPV4.test(ip)) {
+      params.push(ip);
+      where.push(`payload_json->>'${field}' = $${params.length}`);
+    } else {
+      params.push(like(ip));
+      where.push(`search_text LIKE $${params.length}`);
+      where.push(`LOWER(COALESCE(payload_json->>'${field}', '')) LIKE $${params.length}`);
+    }
   }
   if (q.category) {
     params.push(q.category);
@@ -361,6 +367,8 @@ export class PostgresStore {
     }
 
     console.log('[PostgreSQL] Conectado e schema multi-vendor verificado com sucesso.');
+    // Índices por IP exato para a busca de syslogs: CONCURRENTLY (não trava a ingestão), em segundo plano
+    setTimeout(() => void this.ensureIpIndexes().catch(() => undefined), 5_000).unref?.();
     // Resumo de conexões dos logs já gravados: em segundo plano, sem atrasar a subida
     setTimeout(() => void this.backfillFlowRollup().catch(() => undefined), 15_000).unref?.();
   }
@@ -1526,6 +1534,39 @@ export class PostgresStore {
   // ---------------------------------------------------------------------------
 
   /** Marca, uma vez por firewall, o instante em que a ingestão passou a alimentar o resumo. */
+  private async ensureIpIndexes(): Promise<void> {
+    const pool = this.getPool();
+    const lock = await pool.connect();
+    try {
+      const got = await lock.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(727004) AS ok');
+      if (!got.rows[0]?.ok) return;
+      try {
+        for (const field of ['srcIp', 'dstIp']) {
+          const name = `idx_syslogs_site_${field.toLowerCase()}_ingested`;
+          // índice inválido de uma tentativa interrompida: refaz
+          const bad = await pool.query(
+            `SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1 AND NOT i.indisvalid`,
+            [name]
+          );
+          if (bad.rows.length > 0) await pool.query(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`);
+          const started = Date.now();
+          const exists = await pool.query('SELECT 1 FROM pg_class WHERE relname = $1', [name]);
+          if (exists.rows.length > 0) continue;
+          await pool.query(
+            `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${name} ON syslogs (site_id, (payload_json->>'${field}'), ingested_at DESC, id DESC)`
+          );
+          console.log(`[PostgreSQL] Índice ${name} criado (${Math.round((Date.now() - started) / 1000)} s).`);
+        }
+      } finally {
+        await lock.query('SELECT pg_advisory_unlock(727004)').catch(() => undefined);
+      }
+    } catch (err) {
+      console.warn('[PostgreSQL] Índices por IP não criados:', err instanceof Error ? err.message : err);
+    } finally {
+      lock.release();
+    }
+  }
+
   /**
    * Enquanto o backfill não termina, a ingestão só soma ao resumo os eventos com ingested_at >= live_from;
    * os anteriores (chegando atrasados) ficam para o backfill. Assim nenhum evento é contado duas vezes.

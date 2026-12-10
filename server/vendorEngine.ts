@@ -107,6 +107,12 @@ const EMPTY_TELEMETRY: TelemetrySnapshot = {
   licenses: [],
 };
 
+
+/** Mesmo critério do banco: IPv4 completo compara exato; texto parcial procura dentro do IP. */
+function ipMatches(value: string, filter: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(filter) ? value === filter : value.toLowerCase().includes(filter);
+}
+
 export interface VendorEngineOptions {
   vendor: FirewallVendor;
   dataDir: string;
@@ -2157,8 +2163,8 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         if (device !== 'all' && ev.firewallHost !== device && ev.serialNumber !== device) {
           return false;
         }
-        if (srcIp && !ev.srcIp.toLowerCase().includes(srcIp)) return false;
-        if (dstIp && !ev.dstIp.toLowerCase().includes(dstIp)) return false;
+        if (srcIp && !ipMatches(ev.srcIp, srcIp)) return false;
+        if (dstIp && !ipMatches(ev.dstIp, dstIp)) return false;
         if (hasPortFilter(portSpec) && !portMatches(portSpec, ev.dstPort)) return false;
         if (category && ev.categoryName !== category) return false;
         if (httpFilter && !httpFilterMatches(ev, httpFilter)) return false;
