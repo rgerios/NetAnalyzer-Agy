@@ -26,3 +26,32 @@ describe('amostra de conexões do mapa', () => {
     assert.equal(sampleFlows(recent, 500), recent);
   });
 });
+
+import { periodBlockFlows } from '../server/behaviorEngine.ts';
+
+describe('bloqueios do período no mapa', () => {
+  const batch = Array.from({ length: 200 }, (_, i) => ({ at: new Date(1_700_000_000_000 + i * 1000).toISOString(), blocked: false }));
+  const countries = [
+    { code: 'BR', blocked: 6829 },
+    { code: 'US', blocked: 102 },
+    { code: 'GE', blocked: 8 },
+    { code: 'FR', blocked: 0 },
+  ];
+
+  it('todo país com bloqueio aparece, proporcional, dentro do intervalo do lote', () => {
+    const out = periodBlockFlows(countries, batch, 0);
+    const codes = new Set(out.map((f) => f.country));
+    assert.ok(codes.has('BR') && codes.has('US') && codes.has('GE'));
+    assert.ok(!codes.has('FR'));
+    assert.ok(out.every((f) => f.blocked && f.fromPeriod));
+    assert.ok(out.filter((f) => f.country === 'BR').length > out.filter((f) => f.country === 'US').length);
+    const lo = Date.parse(batch[0].at);
+    const hi = Date.parse(batch[batch.length - 1].at);
+    assert.ok(out.every((f) => Date.parse(f.at) >= lo && Date.parse(f.at) <= hi));
+  });
+
+  it('não acrescenta nada quando o lote já tem bloqueios suficientes ou não houve bloqueio', () => {
+    assert.equal(periodBlockFlows(countries, batch, 25).length, 0);
+    assert.equal(periodBlockFlows([{ code: 'BR', blocked: 0 }], batch, 0).length, 0);
+  });
+});

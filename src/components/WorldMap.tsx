@@ -92,6 +92,8 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
   const arcEls = useRef(new Map<string, SVGPathElement>());
   const pending = useRef<Pending[]>([]);
   const live = useRef<Live[]>([]);
+  const pulses = useRef<Array<{ ring: SVGCircleElement; start: number; color: string }>>([]);
+  const originRef = useRef<{ code: string; xy: readonly [number, number] | null }>({ code: '', xy: null });
   const lastBatch = useRef<number>(-1);
 
   const byCode = useMemo(() => new Map(countries.map((c) => [c.code, c])), [countries]);
@@ -100,6 +102,7 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
 
   const origin = geo.byCode.get(originCode);
   const originXY = origin ? geo.project(origin.centroid[0], origin.centroid[1]) : null;
+  originRef.current = { code: originCode, xy: originXY };
 
   // Arcos: os países mais acessados no período + qualquer país que apareça no lote em reprodução
   const arcCodes = useMemo(() => {
@@ -132,7 +135,8 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
   useEffect(() => {
     if (mode !== 'realtime' || still || !batch || batch.id === lastBatch.current) return;
     lastBatch.current = batch.id;
-    const flows = batch.flows.filter((f) => f.country !== originCode);
+    // Conexões do próprio país (ex.: bloqueios do WAF vindos do Brasil) não têm arco: viram um pulso na origem
+    const flows = batch.flows;
     if (flows.length === 0) return;
     const times = flows.map((f) => Date.parse(f.at));
     const first = Math.min(...times);
@@ -172,6 +176,22 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
       for (const p of pending.current) (p.at <= t ? due : rest).push(p);
       pending.current = rest;
       for (const p of due) {
+        const home = originRef.current;
+        if (p.code === home.code) {
+          // pulso local: só bloqueios e ameaças (as liberadas domésticas poluiriam o mapa)
+          if ((p.blocked || p.threat) && home.xy && pulses.current.length < 60) {
+            const color = p.threat ? COLOR.threat : COLOR.blocked;
+            const ring = circle(2, 'none');
+            ring.setAttribute('stroke', color);
+            ring.setAttribute('stroke-width', '1.4');
+            const a = Math.random() * Math.PI * 2;
+            const d = 4 + Math.random() * 14;
+            ring.setAttribute('cx', (home.xy[0] + Math.cos(a) * d).toFixed(1));
+            ring.setAttribute('cy', (home.xy[1] + Math.sin(a) * d).toFixed(1));
+            pulses.current.push({ ring, start: t, color });
+          }
+          continue;
+        }
         const path = arcEls.current.get(p.code);
         if (!path || live.current.length >= MAX_LIVE_PARTICLES) continue;
         const len = path.getTotalLength();
@@ -230,12 +250,23 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
         keep.push(l);
       }
       live.current = keep;
+      pulses.current = pulses.current.filter((pl) => {
+        const q = (t - pl.start) / 1400;
+        if (q >= 1) {
+          pl.ring.remove();
+          return false;
+        }
+        pl.ring.setAttribute('r', String(2 + q * 14));
+        pl.ring.setAttribute('opacity', String(1 - q));
+        return true;
+      });
     };
     raf = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(raf);
       pending.current = [];
       live.current = [];
+      pulses.current = [];
       layer.replaceChildren();
     };
   }, [mode, still]);

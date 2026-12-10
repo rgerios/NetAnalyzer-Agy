@@ -15,6 +15,42 @@ const MAX_IPS_TRACKED = 30_000;
 const DEFAULT_FLOW_WINDOW_MS = Math.max(1000, Number(process.env.BEHAVIOR_FLOW_WINDOW_MS) || 60_000);
 const MAX_FLOWS = 500;
 
+const PERIOD_BLOCK_FLOWS = 120;
+
+/**
+ * Bloqueios do período inteiro para o mapa. Nos lotes recentes eles quase não aparecem (na AWS o
+ * WAF bloqueia poucos por minuto e os lotes são dominados pelo ALB), e o monitor ficava sem nenhum
+ * bloqueio animado. Distribui até PERIOD_BLOCK_FLOWS por país, proporcional aos bloqueios de cada um
+ * (todo país com bloqueio aparece ao menos uma vez), espalhados no intervalo do lote.
+ */
+export function periodBlockFlows(
+  countries: Array<{ code: string; blocked: number }>,
+  batch: Array<{ at: string; blocked: boolean }>,
+  recentBlocked: number
+): BehaviorFlow[] {
+  const blocked = countries.filter((c) => c.blocked > 0 && c.code);
+  const total = blocked.reduce((n, c) => n + c.blocked, 0);
+  if (total === 0 || recentBlocked >= 20) return [];
+  const times = batch.map((f) => Date.parse(f.at)).filter(Number.isFinite);
+  const end = times.length ? Math.max(...times) : Date.now();
+  const start = times.length ? Math.min(...times) : end - 60_000;
+  const span = Math.max(1, end - start);
+  // proporcional ao tamanho do lote: não inunda o mapa a cada atualização de 5 s
+  const budget = Math.min(PERIOD_BLOCK_FLOWS, total, Math.max(12, Math.round(batch.length * 0.25)));
+  const out: BehaviorFlow[] = [];
+  for (const c of blocked) {
+    const k = Math.max(1, Math.round((budget * c.blocked) / total));
+    for (let i = 0; i < k; i += 1) out.push({ at: '', country: c.code, blocked: true, threat: false, fromPeriod: true });
+  }
+  // intercala os países e espalha no tempo do lote
+  out.sort((a, b) => (a.country < b.country ? -1 : 1));
+  const mixed = out.map((f, i) => ({ f, key: (i * 0.618034) % 1 })).sort((a, b) => a.key - b.key).map((x) => x.f);
+  mixed.forEach((f, i) => {
+    f.at = new Date(start + ((i + 0.5) / mixed.length) * span).toISOString();
+  });
+  return mixed;
+}
+
 /** Amostra para o mapa: todos os bloqueados/ameaças (até max/2, espaçados) + liberadas espaçadas; em ordem de tempo. */
 export function sampleFlows<T extends { ms: number; blocked: boolean; threat: boolean }>(recent: T[], max: number): T[] {
   if (recent.length <= max) return recent;
@@ -270,6 +306,8 @@ export function buildBehaviorReport(params: {
   const flowsThreatTotal = recent.filter((f) => f.threat).length;
   const flowsSampleEvery = Math.max(1, Math.ceil(recent.length / MAX_FLOWS));
   const flows: BehaviorFlow[] = sampleFlows(recent, MAX_FLOWS).map(({ ms: _ms, ...f }) => f);
+  flows.push(...periodBlockFlows(countryList, flows, flowsBlockedTotal));
+  flows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
   return {
     generatedAt: new Date().toISOString(),

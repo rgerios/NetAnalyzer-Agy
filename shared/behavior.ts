@@ -31,6 +31,8 @@ export interface BehaviorFlow {
   country: string;
   blocked: boolean;
   threat: boolean;
+  /** Bloqueio do período (não do último lote), acrescentado para o mapa sempre mostrar os bloqueios. */
+  fromPeriod?: boolean;
 }
 
 export interface BehaviorIntelSource {
