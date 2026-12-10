@@ -2064,6 +2064,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       const search = String(req.query.q || '').trim().toLowerCase();
       const srcIp = String(req.query.srcIp || '').trim().toLowerCase();
       const dstIp = String(req.query.dstIp || '').trim().toLowerCase();
+      const rule = String(req.query.rule || '').trim().toLowerCase().slice(0, 200);
       const action = String(req.query.action || 'all').toLowerCase();
       const severity = String(req.query.severity || 'all').toLowerCase();
       const device = String(req.query.device || 'all').trim();
@@ -2109,6 +2110,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
           search,
           srcIp,
           dstIp,
+          rule: rule || undefined,
           action,
           severity,
           device,
@@ -2165,6 +2167,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         }
         if (srcIp && !ipMatches(ev.srcIp, srcIp)) return false;
         if (dstIp && !ipMatches(ev.dstIp, dstIp)) return false;
+        if (rule && !(ev.ruleRef ?? '').toLowerCase().includes(rule) && !(ev.natRuleRef ?? '').toLowerCase().includes(rule)) return false;
         if (hasPortFilter(portSpec) && !portMatches(portSpec, ev.dstPort)) return false;
         if (category && ev.categoryName !== category) return false;
         if (httpFilter && !httpFilterMatches(ev, httpFilter)) return false;

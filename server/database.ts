@@ -111,6 +111,8 @@ export interface SyslogQuery {
   search?: string;
   srcIp?: string;
   dstIp?: string;
+  /** Nome da regra/política (SonicWall ruleRef, FortiGate policyname ou Policy-<id>) ou da regra de NAT; trecho. */
+  rule?: string;
   action?: string;
   severity?: string;
   device?: string;
@@ -197,6 +199,13 @@ export function buildSyslogWhere(siteId: string, q: Omit<SyslogQuery, 'limit' | 
   if (q.search) {
     params.push(like(q.search));
     where.push(`search_text LIKE $${params.length}`);
+  }
+  if (q.rule) {
+    params.push(like(q.rule.trim()));
+    where.push(`search_text LIKE $${params.length}`);
+    where.push(
+      `(LOWER(COALESCE(payload_json->>'ruleRef', '')) LIKE $${params.length} OR LOWER(COALESCE(payload_json->>'natRuleRef', '')) LIKE $${params.length})`
+    );
   }
   // IPv4 completo: igualdade (usa o índice por IP e não varre o índice de texto inteiro, que para um
   // IP interno muito ativo vira milhões de linhas e estourava o tempo). Parcial: continua por texto.

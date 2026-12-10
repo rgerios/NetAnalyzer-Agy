@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Ban,
@@ -271,6 +271,14 @@ export function SyslogView({
   // No AWS os dados vêm das fontes S3/CloudWatch, não de syslog: o texto fala em "eventos"
   const isAws = vendor === 'aws';
   const [events, setEvents] = useState<SyslogEvent[]>([]);
+  // Sugestões do campo Regra: regras/políticas que aparecem nos eventos carregados
+  const ruleOptions = useMemo(() => {
+    const seen = new Map<string, number>();
+    for (const ev of events) {
+      for (const r of [ev.ruleRef, ev.natRuleRef]) if (r && r !== '-') seen.set(r, (seen.get(r) ?? 0) + 1);
+    }
+    return [...seen.entries()].sort((a, b) => b[1] - a[1]).slice(0, 80).map(([r]) => r);
+  }, [events]);
   const [total, setTotal] = useState(0);
   const [matched, setMatched] = useState(0);
   const [matchedCapped, setMatchedCapped] = useState(false);
@@ -280,6 +288,7 @@ export function SyslogView({
   const [query, setQuery] = useState('');
   const [srcIpFilter, setSrcIpFilter] = useState('');
   const [dstIpFilter, setDstIpFilter] = useState('');
+  const [ruleFilter, setRuleFilter] = useState('');
   const [dstPortFilter, setDstPortFilter] = useState('');
   const [actionFilter, setActionFilter] = useState('all');
   const [severityFilter, setSeverityFilter] = useState('all');
@@ -290,6 +299,7 @@ export function SyslogView({
     q: '',
     srcIp: '',
     dstIp: '',
+    rule: '',
     dstPort: '',
     action: 'all',
     severity: 'all',
@@ -319,6 +329,7 @@ export function SyslogView({
     setQuery('');
     setSrcIpFilter('');
     setDstIpFilter('');
+    setRuleFilter('');
     setDstPortFilter('');
     setActionFilter('all');
     setSeverityFilter('all');
@@ -328,6 +339,7 @@ export function SyslogView({
       q: '',
       srcIp: '',
       dstIp: '',
+      rule: '',
     dstPort: '',
       action: 'all',
       severity: 'all',
@@ -347,6 +359,7 @@ export function SyslogView({
       setQuery(pendingQuery);
       setSrcIpFilter('');
       setDstIpFilter('');
+      setRuleFilter('');
     setDstPortFilter('');
       setActionFilter('all');
       setSeverityFilter('all');
@@ -355,6 +368,7 @@ export function SyslogView({
         q: pendingQuery,
         srcIp: '',
         dstIp: '',
+        rule: '',
     dstPort: '',
         action: 'all',
         severity: 'all',
@@ -406,6 +420,7 @@ export function SyslogView({
         q: filters.q,
         srcIp: filters.srcIp,
         dstIp: filters.dstIp,
+        rule: filters.rule,
         dstPort: filters.dstPort,
         action: filters.action,
         severity: filters.severity,
@@ -557,6 +572,7 @@ export function SyslogView({
       q: query.trim(),
       srcIp: srcIpFilter.trim(),
       dstIp: dstIpFilter.trim(),
+      rule: ruleFilter.trim(),
       dstPort: dstPortFilter.trim(),
       action: actionFilter,
       severity: severityFilter,
@@ -571,6 +587,7 @@ export function SyslogView({
     setQuery('');
     setSrcIpFilter('');
     setDstIpFilter('');
+    setRuleFilter('');
     setDstPortFilter('');
     setActionFilter('all');
     setSeverityFilter('all');
@@ -581,6 +598,7 @@ export function SyslogView({
       q: '',
       srcIp: '',
       dstIp: '',
+      rule: '',
     dstPort: '',
       action: 'all',
       severity: 'all',
@@ -594,6 +612,7 @@ export function SyslogView({
     query.trim() !== appliedFilters.q ||
     srcIpFilter.trim() !== appliedFilters.srcIp ||
     dstIpFilter.trim() !== appliedFilters.dstIp ||
+    ruleFilter.trim() !== appliedFilters.rule ||
     dstPortFilter.trim() !== appliedFilters.dstPort ||
     actionFilter !== appliedFilters.action ||
     severityFilter !== appliedFilters.severity ||
@@ -620,6 +639,7 @@ export function SyslogView({
   if (appliedFilters.q) activeFilterChips.push(`Busca: "${appliedFilters.q}"`);
   if (appliedFilters.srcIp) activeFilterChips.push(`Origem: ${appliedFilters.srcIp}`);
   if (appliedFilters.dstIp) activeFilterChips.push(`Destino: ${appliedFilters.dstIp}`);
+  if (appliedFilters.rule) activeFilterChips.push(`Regra: ${appliedFilters.rule}`);
   if (appliedFilters.dstPort) activeFilterChips.push(`Porta destino: ${appliedFilters.dstPort}`);
   if (httpFilters) {
     for (const [k, label] of HTTP_LABELS) if (httpApplied[k]) activeFilterChips.push(`${label}: ${httpApplied[k]}`);
@@ -742,6 +762,7 @@ export function SyslogView({
           setQuery(ip);
           setSrcIpFilter('');
           setDstIpFilter('');
+          setRuleFilter('');
     setDstPortFilter('');
           setActionFilter('all');
           setSeverityFilter('all');
@@ -750,6 +771,7 @@ export function SyslogView({
             q: ip,
             srcIp: '',
             dstIp: '',
+            rule: '',
     dstPort: '',
             action: 'all',
             severity: 'all',
@@ -933,6 +955,21 @@ export function SyslogView({
             aria-label="Filtrar por IP de destino"
             className="w-44 px-3 py-2 text-xs font-mono border border-[var(--fw-border-strong)] rounded-md bg-[var(--fw-bg-input)] focus:outline-none focus:ring-2 focus:ring-[var(--fw-accent-mid)]"
           />
+          <input
+            type="text"
+            list="syslog-rule-options"
+            value={ruleFilter}
+            onChange={(e) => setRuleFilter(e.target.value)}
+            placeholder="Regra / política (ex: NAVEGACAO-GERAL)"
+            aria-label="Filtrar por regra ou política"
+            title="Nome da regra (SonicWall) ou da política (FortiGate: nome ou Policy-<id>); também procura na regra de NAT"
+            className="w-56 px-3 py-2 text-xs font-mono border border-[var(--fw-border-strong)] rounded-md bg-[var(--fw-bg-input)] focus:outline-none focus:ring-2 focus:ring-[var(--fw-accent-mid)]"
+          />
+          <datalist id="syslog-rule-options">
+            {ruleOptions.map((r) => (
+              <option key={r} value={r} />
+            ))}
+          </datalist>
 
               <PortFilterInput value={dstPortFilter} onChange={setDstPortFilter} className="w-60" />
             </>

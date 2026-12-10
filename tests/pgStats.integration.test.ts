@@ -154,6 +154,8 @@ describe('busca de syslogs no PostgreSQL', { skip: !URL }, () => {
     firewallHost: i % 2 === 0 ? 'FW-A' : 'FW-B',
     serialNumber: i % 2 === 0 ? 'SNA' : 'SNB',
     message: `evento numero ${i}`,
+    ruleRef: i % 5 === 0 ? 'NAVEGACAO-GERAL' : i % 7 === 0 ? 'Policy-12' : 'Default Access Rule',
+    natRuleRef: i % 11 === 0 ? 'NAT-VIP' : null,
     ...over,
   });
 
@@ -195,6 +197,11 @@ describe('busca de syslogs no PostgreSQL', { skip: !URL }, () => {
       [{ action: 'blocked' }, (e) => e.action === 'drop'],
       [{ srcIp: '10.0.1', action: 'blocked', device: 'FW-B' }, (e) => e.srcIp.includes('10.0.1') && e.action === 'drop' && (e.firewallHost === 'FW-B' || e.serialNumber === 'FW-B')],
       [{ search: 'numero 77' }, (e) => buildSyslogSearchText(e).includes('numero 77')],
+      [{ rule: 'navegacao' }, (e) => (e.ruleRef ?? '').toLowerCase().includes('navegacao')],
+      [{ rule: 'Policy-12' }, (e) => e.ruleRef === 'Policy-12'],
+      [{ rule: 'nat-vip' }, (e) => e.natRuleRef === 'NAT-VIP'],
+      [{ rule: 'navegacao', action: 'blocked' }, (e) => e.ruleRef === 'NAVEGACAO-GERAL' && e.action === 'drop'],
+      [{ srcIp: '10.0.3.3' }, (e) => e.srcIp === '10.0.3.3'],
     ];
     for (const [filter, pred] of cases) {
       const r = await q(filter);
