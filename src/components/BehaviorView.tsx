@@ -5,6 +5,7 @@ import { formatBytes } from '../../shared/destinations.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
 import { WorldMap, type FlowBatch, type MapMode } from './WorldMap.tsx';
+import { BehaviorKpiPanel, type BehaviorKpi } from './BehaviorKpiPanel.tsx';
 import { ActivityClock, BehaviorTv, CountryDrawer, ReplayBar, RiskRing, TvButton, riskScore, trendByCountry, type BehaviorSnapshot } from './BehaviorExtras.tsx';
 import { TrafficDisc } from './TrafficDisc.tsx';
 import { AskPanel, ConstellationView, FloatingDrawer, ForceView, PillTabs, SignalRow } from './BrainViews.tsx';
@@ -120,6 +121,8 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
+  const [kpi, setKpi] = useState<BehaviorKpi | null>(null);
+  const toggleKpi = (k: BehaviorKpi) => setKpi((cur) => (cur === k ? null : k));
   const [showSources, setShowSources] = useState(false);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
@@ -426,23 +429,51 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
       <ActivityClock vendor={vendor} minutes={minutes} refreshToken={refreshToken} unit={vendor === 'aws' ? 'requisições' : 'conexões'} />
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-        <div className="glass-card overflow-hidden p-3 col-span-2 md:col-span-1 grid place-items-center" style={{ ['--glow' as string]: riskColor }}>
+        <button
+          type="button"
+          onClick={() => toggleKpi('risk')}
+          aria-pressed={kpi === 'risk'}
+          className={`glass-card overflow-hidden p-3 col-span-2 md:col-span-1 grid place-items-center text-left transition-transform hover:-translate-y-0.5 ${kpi === 'risk' ? 'ring-2 ring-[var(--fw-accent-mid)]' : ''}`}
+          style={{ ['--glow' as string]: riskColor }}
+        >
           <RiskRing report={report} />
-        </div>
+        </button>
         {[
           { label: 'Conexões externas', value: fmt(t?.connections ?? 0), hint: `${fmt(report?.publicIps ?? 0)} IPs públicos`, key: 'connections', color: '#38bdf8' },
           { label: 'Países', value: fmt(t?.countries ?? 0), hint: t?.unknownConnections ? `${fmt(t.unknownConnections)} sem país` : 'todos localizados', key: 'countries', color: '#2dd4bf' },
           { label: 'Bloqueadas', value: fmt(t?.blocked ?? 0), hint: `${t && t.connections > 0 ? Math.round((t.blocked / t.connections) * 100) : 0}% · drop / deny / reset`, key: 'blocked', color: '#fbbf24' },
           { label: 'Contato com ameaça', value: fmt(t?.threatConnections ?? 0), hint: 'blacklist, botnet ou Tor', key: 'threat', color: '#f87171', danger: (t?.threatConnections ?? 0) > 0 },
         ].map((c) => (
-          <div key={c.label} className="glass-card overflow-hidden p-3" style={{ ['--glow' as string]: c.color }}>
+          <button
+            key={c.label}
+            type="button"
+            onClick={() => toggleKpi(c.key as BehaviorKpi)}
+            aria-pressed={kpi === c.key}
+            title="Clique para explorar"
+            className={`glass-card overflow-hidden p-3 text-left transition-transform hover:-translate-y-0.5 ${kpi === c.key ? 'ring-2 ring-[var(--fw-accent-mid)]' : ''}`}
+            style={{ ['--glow' as string]: c.color }}
+          >
             <p className="eyebrow">{c.label}</p>
             <p className={`mt-1 text-2xl font-semibold tabular-nums ${c.danger ? 'text-red-500' : 'text-[var(--fw-heading)]'}`}>{c.value}</p>
             <p className="text-[11px] text-[var(--fw-text-subtle)]">{c.hint}</p>
             <Sparkline values={history.map((h) => h[c.key as keyof typeof h])} color={c.color} />
-          </div>
+          </button>
         ))}
       </div>
+      {kpi && report && (
+        <BehaviorKpiPanel
+          kpi={kpi}
+          report={report}
+          isAws={vendor === 'aws'}
+          onClose={() => setKpi(null)}
+          onInvestigate={onInvestigate}
+          onSelectCountry={(code) => {
+            chooseLens('map');
+            setSelected(code);
+            document.querySelector('[aria-label="Mapa mundi de tráfego"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+        />
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
         <section className="bg-white border border-[var(--fw-border)] rounded-lg p-4" aria-label="Mapa mundi de tráfego">
