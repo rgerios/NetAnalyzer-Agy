@@ -271,14 +271,37 @@ export function SyslogView({
   // No AWS os dados vêm das fontes S3/CloudWatch, não de syslog: o texto fala em "eventos"
   const isAws = vendor === 'aws';
   const [events, setEvents] = useState<SyslogEvent[]>([]);
-  // Sugestões do campo Regra: regras/políticas que aparecem nos eventos carregados
+  // Sugestões do campo Regra: nomes configurados (ex.: uma regra por servidor) têm prioridade sobre
+  // o que aparece nos logs, porque o SonicWall grava sufixos por conexão nas regras padrão
+  // (ex.: "Default Access Rule_732") que tornariam a lista enorme e pouco útil para digitar.
+  const [configRuleNames, setConfigRuleNames] = useState<string[]>([]);
+  useEffect(() => {
+    let alive = true;
+    fetch(vendorApiUrl(vendor, '/rules'))
+      .then((r) => (r.ok ? (r.json() as Promise<{ rules?: Array<{ name: string; syslogHits: number }> }>) : null))
+      .then((data) => {
+        if (!alive || !data?.rules) return;
+        const names = [...data.rules]
+          .sort((a, b) => b.syslogHits - a.syslogHits)
+          .map((r) => r.name)
+          .filter((n, i, arr) => n && arr.indexOf(n) === i)
+          .slice(0, 300);
+        setConfigRuleNames(names);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [vendor]);
   const ruleOptions = useMemo(() => {
+    if (configRuleNames.length > 0) return configRuleNames;
+    // Sem regras configuradas importadas: cai de volta no que aparece nos eventos carregados
     const seen = new Map<string, number>();
     for (const ev of events) {
       for (const r of [ev.ruleRef, ev.natRuleRef]) if (r && r !== '-') seen.set(r, (seen.get(r) ?? 0) + 1);
     }
     return [...seen.entries()].sort((a, b) => b[1] - a[1]).slice(0, 80).map(([r]) => r);
-  }, [events]);
+  }, [configRuleNames, events]);
   const [total, setTotal] = useState(0);
   const [matched, setMatched] = useState(0);
   const [matchedCapped, setMatchedCapped] = useState(false);
