@@ -35,7 +35,9 @@ import type {
 export interface StoredUserRecord {
   username: string;
   passwordHash: string;
-  role: 'admin';
+  role: 'admin' | 'viewer';
+  /** Vendors que um usuário "viewer" pode ver. Ignorado (acesso total) quando role é "admin". */
+  vendors: FirewallVendor[];
   createdAt: string;
 }
 
@@ -397,8 +399,11 @@ export class PostgresStore {
         username TEXT PRIMARY KEY,
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'admin',
+        vendors_json JSONB NOT NULL DEFAULT '["sonicwall","fortigate","aws"]'::jsonb,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS vendors_json JSONB NOT NULL DEFAULT '["sonicwall","fortigate","aws"]'::jsonb;
 
       CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY,
@@ -632,8 +637,9 @@ export class PostgresStore {
       username: string;
       password_hash: string;
       role: string;
+      vendors_json: FirewallVendor[] | null;
       created_at: Date;
-    }>('SELECT username, password_hash, role, created_at FROM users ORDER BY created_at ASC');
+    }>('SELECT username, password_hash, role, vendors_json, created_at FROM users ORDER BY created_at ASC');
 
     return {
       secrets: secretsRes.rows[0]
@@ -645,7 +651,8 @@ export class PostgresStore {
       users: usersRes.rows.map((r) => ({
         username: r.username,
         passwordHash: r.password_hash,
-        role: 'admin',
+        role: r.role === 'viewer' ? 'viewer' : 'admin',
+        vendors: Array.isArray(r.vendors_json) ? r.vendors_json : ['sonicwall', 'fortigate', 'aws'],
         createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
       })),
     };
@@ -667,11 +674,11 @@ export class PostgresStore {
     const pool = this.getPool();
     await pool.query(
       `
-      INSERT INTO users (username, password_hash, role, created_at)
-      VALUES ($1, $2, $3, $4)
+      INSERT INTO users (username, password_hash, role, vendors_json, created_at)
+      VALUES ($1, $2, $3, $4::jsonb, $5)
       ON CONFLICT (username) DO NOTHING
       `,
-      [user.username, user.passwordHash, user.role, user.createdAt]
+      [user.username, user.passwordHash, user.role, JSON.stringify(user.vendors), user.createdAt]
     );
   }
 
@@ -681,6 +688,19 @@ export class PostgresStore {
       'UPDATE users SET password_hash = $1 WHERE LOWER(username) = LOWER($2)',
       [passwordHash, username]
     );
+  }
+
+  async updateUserRoleAndVendors(username: string, role: 'admin' | 'viewer', vendors: FirewallVendor[]): Promise<void> {
+    const pool = this.getPool();
+    await pool.query(
+      'UPDATE users SET role = $1, vendors_json = $2::jsonb WHERE LOWER(username) = LOWER($3)',
+      [role, JSON.stringify(vendors), username]
+    );
+  }
+
+  async deleteUserRecord(username: string): Promise<void> {
+    const pool = this.getPool();
+    await pool.query('DELETE FROM users WHERE LOWER(username) = LOWER($1)', [username]);
   }
 
   async hasAnySites(vendor: FirewallVendor): Promise<boolean> {

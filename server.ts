@@ -251,13 +251,36 @@ async function startApp(): Promise<void> {
     res.json({ ok: true });
   });
 
+  // Ações liberadas para um usuário "somente leitura" além de GET/HEAD: nenhuma cria, edita nem
+  // apaga configuração — são consultas/diagnósticos (pergunta à IA, ping/whois, exportar comandos de
+  // referência, reconhecer alertas já existentes).
+  const VIEWER_SAFE_ACTIONS = new Set([
+    '/ai/chat',
+    '/troubleshooting/test',
+    '/export/cli',
+    '/alerts/ack',
+    '/alerts/unack',
+    '/alerts/ack-all',
+  ]);
+  const VENDOR_PREFIXES = ['sonicwall', 'fortigate', 'aws'] as const;
+  function vendorAndSuffixFor(reqPath: string): { vendor: string; suffix: string } {
+    for (const v of VENDOR_PREFIXES) {
+      if (reqPath === `/${v}` || reqPath.startsWith(`/${v}/`)) {
+        return { vendor: v, suffix: reqPath.slice(v.length + 1) || '/' };
+      }
+    }
+    // Chamada antiga sem prefixo de vendor: cai no router do SonicWall (ver fallback abaixo)
+    return { vendor: 'sonicwall', suffix: reqPath };
+  }
+
   // Auth guard protecting all remaining /api/* routes (including /api/sonicwall/* and /api/fortigate/*)
   api.use(async (req, res, next) => {
     if (
       req.path === '/auth/status' ||
       req.path === '/auth/setup' ||
       req.path === '/auth/login' ||
-      req.path === '/auth/logout'
+      req.path === '/auth/logout' ||
+      req.path === '/auth/change-password'
     ) {
       next();
       return;
@@ -273,7 +296,77 @@ async function startApp(): Promise<void> {
       return;
     }
     res.locals.username = user;
+    const access = authManager.getUserAccess(user);
+    const role = access?.role ?? 'admin';
+    res.locals.role = role;
+    if (role === 'viewer') {
+      if (req.path === '/auth/users' || req.path.startsWith('/auth/users/')) {
+        res.status(403).json({ error: 'Acesso restrito ao administrador.' });
+        return;
+      }
+      const { vendor, suffix } = vendorAndSuffixFor(req.path);
+      if (!(access?.vendors ?? []).map(String).includes(vendor)) {
+        res.status(403).json({ error: `Seu usuário não tem acesso ao ambiente ${vendor}.` });
+        return;
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD' && !VIEWER_SAFE_ACTIONS.has(suffix)) {
+        res.status(403).json({
+          error: 'Seu usuário tem acesso somente leitura: não é possível incluir, alterar ou excluir configurações.',
+        });
+        return;
+      }
+    }
     next();
+  });
+
+  // --- Gerenciamento de usuários (admin apenas) -------------------------------------
+  const requireAdmin = (req: express.Request, res: express.Response): boolean => {
+    if (res.locals.role !== 'admin') {
+      res.status(403).json({ error: 'Acesso restrito ao administrador.' });
+      return false;
+    }
+    return true;
+  };
+
+  api.get('/auth/users', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    res.json({ users: authManager.listUsers() });
+  });
+
+  api.post('/auth/users', async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    try {
+      const username = String(req.body?.username || '');
+      const password = String(req.body?.password || '');
+      const role = req.body?.role === 'viewer' ? 'viewer' : 'admin';
+      const vendors = Array.isArray(req.body?.vendors) ? (req.body.vendors as unknown[]).map(String) : [];
+      const created = await authManager.createUser(username, password, role, vendors);
+      res.json({ ok: true, username: created });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Não foi possível criar o usuário.' });
+    }
+  });
+
+  api.patch('/auth/users/:username', async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    try {
+      const role = req.body?.role === 'viewer' ? 'viewer' : 'admin';
+      const vendors = Array.isArray(req.body?.vendors) ? (req.body.vendors as unknown[]).map(String) : [];
+      await authManager.updateUserAccess(req.params.username, role, vendors);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Não foi possível atualizar o usuário.' });
+    }
+  });
+
+  api.delete('/auth/users/:username', async (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    try {
+      await authManager.deleteUser(req.params.username);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Não foi possível remover o usuário.' });
+    }
   });
 
   api.post('/auth/change-password', async (req, res) => {

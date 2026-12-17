@@ -12,6 +12,9 @@ import { setSelectedSiteId, vendorApiUrl } from './utils/vendorApi.ts';
 const AccountPasswordModal = lazy(() =>
   import('./components/AccountPasswordModal.tsx').then((m) => ({ default: m.AccountPasswordModal }))
 );
+const UsersManagerModal = lazy(() =>
+  import('./components/UsersManagerModal.tsx').then((m) => ({ default: m.UsersManagerModal }))
+);
 const TodayView = lazy(() =>
   import('./components/TodayView.tsx').then((m) => ({ default: m.TodayView }))
 );
@@ -110,6 +113,7 @@ function AppShell() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [showUsersModal, setShowUsersModal] = useState(false);
 
   const [activeSection, setActiveSection] = useState<ActiveSection>('overview');
   const [overview, setOverview] = useState<AuditOverview | null>(null);
@@ -192,6 +196,13 @@ function AppShell() {
   useEffect(() => {
     void fetchAuthStatus();
   }, [fetchAuthStatus]);
+
+  // Usuário somente-leitura: se o ambiente salvo no navegador não foi liberado para ele, cai no primeiro que foi
+  useEffect(() => {
+    if (auth?.role === 'viewer' && auth.vendors.length > 0 && !auth.vendors.includes(activeVendor)) {
+      setActiveVendor(auth.vendors[0]);
+    }
+  }, [auth?.role, auth?.vendors, activeVendor]);
 
   const overviewAbortRef = useRef<AbortController | null>(null);
 
@@ -278,10 +289,10 @@ function AppShell() {
     setRefreshToken((n) => n + 1);
   };
 
-  const handleAuthenticated = (username: string) => {
-    setAuth({ authenticated: true, needsSetup: false, username });
+  const handleAuthenticated = (_username: string) => {
     setLoading(true);
     setRefreshToken((n) => n + 1);
+    void fetchAuthStatus();
   };
 
   const handleLogout = async () => {
@@ -368,8 +379,11 @@ function AppShell() {
         mobileOpen={menuOpen}
         overview={overview}
         authUsername={auth.username}
+        role={auth.role}
+        allowedVendors={auth.vendors}
         onSelectSite={(siteId) => void handleSelectSite(siteId)}
         onOpenPasswordModal={() => setShowPasswordModal(true)}
+        onOpenUsersModal={() => setShowUsersModal(true)}
         onLogout={() => void handleLogout()}
       />
 
@@ -388,6 +402,7 @@ function AppShell() {
           activeSection={activeSection}
           activeSiteName={overview?.activeSite?.name}
           overview={overview}
+          readOnly={auth.role === 'viewer'}
           onLoadSample={() => void handleLoadSample()}
           onGoToConnect={() => setActiveSection('connect')}
           onOpenAlertConfig={handleOpenAlertConfig}
@@ -450,6 +465,7 @@ function AppShell() {
                   onAnalyzeEvent={handleAnalyzeEventWithAi}
                   pendingQuery={pendingSyslogQuery}
                   onConsumePendingQuery={() => setPendingSyslogQuery(null)}
+                  readOnly={auth.role === 'viewer'}
                 />
               )}
 
@@ -580,6 +596,12 @@ function AppShell() {
             username={auth.username}
             onClose={() => setShowPasswordModal(false)}
           />
+        </Suspense>
+      )}
+
+      {showUsersModal && auth.role === 'admin' && (
+        <Suspense fallback={null}>
+          <UsersManagerModal currentUsername={auth.username} onClose={() => setShowUsersModal(false)} />
         </Suspense>
       )}
 

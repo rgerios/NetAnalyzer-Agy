@@ -356,6 +356,18 @@ export interface AuthStatus {
   authenticated: boolean;
   needsSetup: boolean;
   username: string | null;
+  /** "viewer" só lê: não cria, edita nem apaga nada, e só vê os vendors em `vendors`. */
+  role: 'admin' | 'viewer' | null;
+  /** Para "admin", lista sempre os três (sem restrição real). Para "viewer", o que foi liberado. */
+  vendors: FirewallVendor[];
+}
+
+/** Um usuário cadastrado, como o painel de Usuários (admin) lista e edita. */
+export interface UserAccount {
+  username: string;
+  role: 'admin' | 'viewer';
+  vendors: FirewallVendor[];
+  createdAt: string;
 }
 
 export interface AuditOverview {

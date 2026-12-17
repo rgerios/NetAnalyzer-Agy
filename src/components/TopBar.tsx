@@ -39,6 +39,8 @@ interface TopBarProps {
   onToggleToastPopups: () => void;
   colorMode: 'light' | 'dark';
   onToggleColorMode: () => void;
+  /** Usuário somente-leitura: some com os botões que criam/importam configuração. */
+  readOnly?: boolean;
 }
 
 export function TopBar({
@@ -58,6 +60,7 @@ export function TopBar({
   onToggleToastPopups,
   colorMode,
   onToggleColorMode,
+  readOnly = false,
 }: TopBarProps) {
   const theme = VENDOR_THEMES[vendor];
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -326,29 +329,33 @@ export function TopBar({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onLoadSample}
-          disabled={loadingSample}
-          aria-label={theme.sampleButtonLabel}
-          title={theme.sampleButtonLabel}
-          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[var(--fw-text-body)] bg-[var(--fw-bg)] border border-[var(--fw-border-strong)] rounded-md hover:bg-[var(--fw-surface)] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fw-accent-mid)]"
-        >
-          <Database className="w-3.5 h-3.5" aria-hidden="true" />
-          <span className="hidden md:inline">
-            {loadingSample ? 'Carregando...' : theme.sampleButtonLabel}
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={onGoToConnect}
-          aria-label="Conectar ou Importar"
-          title="Conectar ou Importar"
-          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white bg-[var(--fw-cta)] rounded-md hover:bg-[var(--fw-cta-hover)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fw-accent-mid)]"
-        >
-          <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-          <span className="hidden md:inline">{vendor === 'aws' ? 'Contas & Fontes' : 'Conectar ou Importar'}</span>
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={onLoadSample}
+            disabled={loadingSample}
+            aria-label={theme.sampleButtonLabel}
+            title={theme.sampleButtonLabel}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[var(--fw-text-body)] bg-[var(--fw-bg)] border border-[var(--fw-border-strong)] rounded-md hover:bg-[var(--fw-surface)] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fw-accent-mid)]"
+          >
+            <Database className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden md:inline">
+              {loadingSample ? 'Carregando...' : theme.sampleButtonLabel}
+            </span>
+          </button>
+        )}
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={onGoToConnect}
+            aria-label="Conectar ou Importar"
+            title="Conectar ou Importar"
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white bg-[var(--fw-cta)] rounded-md hover:bg-[var(--fw-cta-hover)] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fw-accent-mid)]"
+          >
+            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden md:inline">{vendor === 'aws' ? 'Contas & Fontes' : 'Conectar ou Importar'}</span>
+          </button>
+        )}
 
         <button
           type="button"

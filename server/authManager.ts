@@ -4,15 +4,25 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
 import type { PostgresStore } from './database.ts';
-import type { AuthStatus } from './types.ts';
+import type { AuthStatus, FirewallVendor } from './types.ts';
+
+const ALL_VENDORS: FirewallVendor[] = ['sonicwall', 'fortigate', 'aws'];
 
 const scryptAsync = promisify(crypto.scrypt);
 
 interface StoredUser {
   username: string;
   passwordHash: string;
-  role: 'admin';
+  role: 'admin' | 'viewer';
+  /** Vendors visíveis (ignorado para "admin": sempre vê tudo). */
+  vendors: FirewallVendor[];
   createdAt: string;
+}
+
+function normalizeUser(u: Partial<StoredUser> & { username: string; passwordHash: string; createdAt: string }): StoredUser {
+  const role: StoredUser['role'] = u.role === 'viewer' ? 'viewer' : 'admin';
+  const vendors = Array.isArray(u.vendors) ? u.vendors.filter((v): v is FirewallVendor => ALL_VENDORS.includes(v)) : [];
+  return { username: u.username, passwordHash: u.passwordHash, role, vendors: role === 'admin' ? ALL_VENDORS : vendors, createdAt: u.createdAt };
 }
 
 interface AuthStoreFile {
@@ -92,7 +102,7 @@ export class AuthManager {
           this.data = {
             sessionSecret: parsed.sessionSecret,
             encryptionKey: parsed.encryptionKey,
-            users: Array.isArray(parsed.users) ? parsed.users : [],
+            users: Array.isArray(parsed.users) ? parsed.users.map(normalizeUser) : [],
           };
         }
       } catch {
@@ -225,6 +235,7 @@ export class AuthManager {
       username,
       passwordHash: await this.hashPassword(password),
       role: 'admin',
+      vendors: ALL_VENDORS,
       createdAt: new Date().toISOString(),
     };
     this.data.users.push(newUser);
@@ -245,6 +256,107 @@ export class AuthManager {
     if (!found) return null;
     if (!(await this.verifyPassword(password, found.passwordHash))) return null;
     return found.username;
+  }
+
+  /** Papel e vendors liberados do usuário autenticado (para o controle de acesso das rotas). */
+  getUserAccess(usernameRaw: string): { role: 'admin' | 'viewer'; vendors: FirewallVendor[] } | null {
+    const username = usernameRaw.trim().toLowerCase();
+    const found = this.data.users.find((u) => u.username.toLowerCase() === username);
+    if (!found) return null;
+    return { role: found.role, vendors: found.role === 'admin' ? ALL_VENDORS : found.vendors };
+  }
+
+  /** Lista de usuários para o painel de administração (sem o hash da senha). */
+  listUsers(): Array<{ username: string; role: 'admin' | 'viewer'; vendors: FirewallVendor[]; createdAt: string }> {
+    return this.data.users
+      .map((u) => ({ username: u.username, role: u.role, vendors: u.role === 'admin' ? ALL_VENDORS : u.vendors, createdAt: u.createdAt }))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  private countAdmins(): number {
+    return this.data.users.filter((u) => u.role === 'admin').length;
+  }
+
+  /** Cria um usuário adicional (admin ou somente-leitura com vendors liberados). Só quem já é admin deve poder chamar isso. */
+  async createUser(
+    usernameRaw: string,
+    password: string,
+    role: 'admin' | 'viewer',
+    vendorsRaw: string[]
+  ): Promise<string> {
+    await this.refreshUsersIfStale(true);
+    const username = usernameRaw.trim();
+    if (username.length < 3) {
+      throw new Error('O nome de usuário deve ter pelo menos 3 caracteres.');
+    }
+    if (this.data.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+      throw new Error('Já existe um usuário com esse nome.');
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      throw new Error(`A senha deve ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`);
+    }
+    const vendors = vendorsRaw.filter((v): v is FirewallVendor => ALL_VENDORS.includes(v as FirewallVendor));
+    if (role === 'viewer' && vendors.length === 0) {
+      throw new Error('Selecione ao menos um ambiente (SonicWall, FortiGate ou AWS) para o usuário somente-leitura.');
+    }
+    const newUser: StoredUser = {
+      username,
+      passwordHash: await this.hashPassword(password),
+      role,
+      vendors: role === 'admin' ? ALL_VENDORS : vendors,
+      createdAt: new Date().toISOString(),
+    };
+    this.data.users.push(newUser);
+    if (this.pgStore && this.pgStore.isEnabled()) {
+      await this.pgStore.insertUser(newUser);
+      await this.refreshUsersIfStale(true);
+    } else {
+      await this.persist();
+    }
+    return username;
+  }
+
+  /** Troca papel e/ou vendors liberados de um usuário já existente. */
+  async updateUserAccess(usernameRaw: string, role: 'admin' | 'viewer', vendorsRaw: string[]): Promise<void> {
+    await this.refreshUsersIfStale(true);
+    const username = usernameRaw.trim().toLowerCase();
+    const found = this.data.users.find((u) => u.username.toLowerCase() === username);
+    if (!found) {
+      throw new Error('Usuário não encontrado.');
+    }
+    if (found.role === 'admin' && role !== 'admin' && this.countAdmins() <= 1) {
+      throw new Error('Não é possível rebaixar o único administrador. Crie outro admin antes.');
+    }
+    const vendors = vendorsRaw.filter((v): v is FirewallVendor => ALL_VENDORS.includes(v as FirewallVendor));
+    if (role === 'viewer' && vendors.length === 0) {
+      throw new Error('Selecione ao menos um ambiente para o usuário somente-leitura.');
+    }
+    found.role = role;
+    found.vendors = role === 'admin' ? ALL_VENDORS : vendors;
+    if (this.pgStore && this.pgStore.isEnabled()) {
+      await this.pgStore.updateUserRoleAndVendors(found.username, role, found.vendors);
+    } else {
+      await this.persist();
+    }
+  }
+
+  /** Remove um usuário. Nunca deixa o banco sem nenhum administrador. */
+  async deleteUser(usernameRaw: string): Promise<void> {
+    await this.refreshUsersIfStale(true);
+    const username = usernameRaw.trim().toLowerCase();
+    const found = this.data.users.find((u) => u.username.toLowerCase() === username);
+    if (!found) {
+      throw new Error('Usuário não encontrado.');
+    }
+    if (found.role === 'admin' && this.countAdmins() <= 1) {
+      throw new Error('Não é possível remover o único administrador.');
+    }
+    this.data.users = this.data.users.filter((u) => u.username.toLowerCase() !== username);
+    if (this.pgStore && this.pgStore.isEnabled()) {
+      await this.pgStore.deleteUserRecord(found.username);
+    } else {
+      await this.persist();
+    }
   }
 
   async changePassword(
@@ -389,10 +501,13 @@ export class AuthManager {
 
   getStatus(req: Request): AuthStatus {
     const username = this.getAuthenticatedUser(req);
+    const access = username ? this.getUserAccess(username) : null;
     return {
       authenticated: Boolean(username),
       needsSetup: this.needsSetup(),
       username,
+      role: access?.role ?? null,
+      vendors: access?.vendors ?? ALL_VENDORS,
     };
   }
 

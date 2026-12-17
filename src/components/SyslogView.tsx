@@ -45,6 +45,8 @@ interface SyslogViewProps {
   category?: string;
   /** Filtros próprios do recurso: ALB (método, endpoint, host, target group, IP do target, status) ou WAF (host, método, regra, Web ACL, ação). */
   eventFilters?: 'alb' | 'waf';
+  /** Usuário somente-leitura: some com importar, colar e resetar (o backend também bloqueia). */
+  readOnly?: boolean;
 }
 
 interface HttpFields {
@@ -265,6 +267,7 @@ export function SyslogView({
   onConsumePendingQuery,
   category,
   eventFilters,
+  readOnly = false,
 }: SyslogViewProps) {
   const httpFilters = !!eventFilters;
   const theme = VENDOR_THEMES[vendor];
@@ -1144,7 +1147,7 @@ export function SyslogView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
-          {!isAws && (
+          {!isAws && !readOnly && (
             <>
           <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[var(--fw-text-body)] bg-[var(--fw-bg)] border border-[var(--fw-border-strong)] rounded-md hover:bg-[var(--fw-surface)] cursor-pointer whitespace-nowrap">
             <FileUp className="w-3.5 h-3.5" />
@@ -1190,7 +1193,7 @@ export function SyslogView({
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
-          {!confirmReset && !category && (
+          {!confirmReset && !category && !readOnly && (
             <button
               type="button"
               onClick={() => setConfirmReset(true)}

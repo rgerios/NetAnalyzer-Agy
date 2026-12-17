@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Bot,
   Building2,
+  Eye,
   FileBarChart2,
   FileTerminal,
   KeyRound,
@@ -15,6 +16,7 @@ import {
   FileSearch,
   Cloud,
   ShieldCheck,
+  Users,
   Waves,
   Network,
   Wrench,
@@ -34,8 +36,13 @@ interface SidebarProps {
   onSelectSection: (section: ActiveSection) => void;
   overview: AuditOverview | null;
   authUsername: string | null;
+  /** null = sessão antiga sem papel definido (trata como admin). */
+  role?: 'admin' | 'viewer' | null;
+  /** Vendors liberados para "viewer". Ignorado para admin. */
+  allowedVendors?: FirewallVendor[];
   onSelectSite: (siteId: string) => void;
   onOpenPasswordModal: () => void;
+  onOpenUsersModal?: () => void;
   onLogout: () => void;
   /** Em telas estreitas o menu é uma gaveta; controla se está aberta. */
   mobileOpen?: boolean;
@@ -48,12 +55,17 @@ export function Sidebar({
   onSelectSection,
   overview,
   authUsername,
+  role,
+  allowedVendors,
   onSelectSite,
   onOpenPasswordModal,
+  onOpenUsersModal,
   onLogout,
   mobileOpen = false,
 }: SidebarProps) {
   const theme = VENDOR_THEMES[vendor];
+  const isViewer = role === 'viewer';
+  const vendorAllowed = (v: FirewallVendor) => !isViewer || (allowedVendors ?? []).includes(v);
 
   const unusedRulesCount =
     (overview?.rulesSummary.unused ?? 0) +
@@ -113,7 +125,7 @@ export function Sidebar({
 
   // O ambiente AWS não tem regras, NATs nem IA: só o que vem dos logs da nuvem
   const visibleNavItems =
-    vendor === 'aws'
+    (vendor === 'aws'
       ? (() => {
           const base = navItems.filter((i) => i.id !== 'rules' && i.id !== 'nats' && i.id !== 'syslogs');
           const resources: typeof navItems = [
@@ -125,7 +137,9 @@ export function Sidebar({
           const withResources = [...base.slice(0, at), ...resources, ...base.slice(at)];
           return withResources.map((i) => (i.id === 'connect' ? { ...i, label: 'Contas & Fontes', icon: Cloud } : i));
         })()
-      : navItems;
+      : navItems
+    // Cadastro de localidades/contas e credenciais é configuração: some para o usuário somente-leitura
+    ).filter((i) => !isViewer || i.id !== 'connect');
 
   const udpRunning = overview?.udpStatus.running ?? false;
   const retentionDays = overview?.retention?.retentionDays ?? 10;
@@ -196,61 +210,73 @@ export function Sidebar({
             Ambiente
           </p>
           <div
-            className="grid grid-cols-3 gap-1 p-1 bg-white border border-[var(--fw-border-strong)] rounded-md"
+            className={`grid gap-1 p-1 bg-white border border-[var(--fw-border-strong)] rounded-md ${
+              [vendorAllowed('sonicwall'), vendorAllowed('fortigate'), vendorAllowed('aws')].filter(Boolean).length === 1
+                ? 'grid-cols-1'
+                : [vendorAllowed('sonicwall'), vendorAllowed('fortigate'), vendorAllowed('aws')].filter(Boolean).length === 2
+                  ? 'grid-cols-2'
+                  : 'grid-cols-3'
+            }`}
             role="tablist"
             aria-label="Selecionar fabricante do firewall"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={vendor === 'sonicwall'}
-              onClick={() => onSelectVendor('sonicwall')}
-              className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded transition-colors ${
-                vendor === 'sonicwall'
-                  ? 'bg-[var(--fw-accent)] text-white'
-                  : 'text-[var(--fw-text-body)] hover:bg-[var(--fw-surface-alt)]'
-              }`}
-            >
-              <span
-                className="w-2 h-2 rounded-full bg-[var(--fw-brand)]"
-                aria-hidden="true"
-              />
-              SonicWall
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={vendor === 'fortigate'}
-              onClick={() => onSelectVendor('fortigate')}
-              className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded transition-colors ${
-                vendor === 'fortigate'
-                  ? 'bg-[var(--fw-accent)] text-white'
-                  : 'text-[var(--fw-text-body)] hover:bg-[var(--fw-surface-alt)]'
-              }`}
-            >
-              <span
-                className="w-2 h-2 rounded-full bg-[var(--fw-brand)]"
-                aria-hidden="true"
-              />
-              FortiGate
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={vendor === 'aws'}
-              onClick={() => onSelectVendor('aws')}
-              className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded transition-colors ${
-                vendor === 'aws'
-                  ? 'bg-[var(--fw-accent)] text-white'
-                  : 'text-[var(--fw-text-body)] hover:bg-[var(--fw-surface-alt)]'
-              }`}
-            >
-              <span
-                className="w-2 h-2 rounded-full bg-[var(--fw-brand)]"
-                aria-hidden="true"
-              />
-              AWS
-            </button>
+            {vendorAllowed('sonicwall') && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={vendor === 'sonicwall'}
+                onClick={() => onSelectVendor('sonicwall')}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded transition-colors ${
+                  vendor === 'sonicwall'
+                    ? 'bg-[var(--fw-accent)] text-white'
+                    : 'text-[var(--fw-text-body)] hover:bg-[var(--fw-surface-alt)]'
+                }`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full bg-[var(--fw-brand)]"
+                  aria-hidden="true"
+                />
+                SonicWall
+              </button>
+            )}
+            {vendorAllowed('fortigate') && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={vendor === 'fortigate'}
+                onClick={() => onSelectVendor('fortigate')}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded transition-colors ${
+                  vendor === 'fortigate'
+                    ? 'bg-[var(--fw-accent)] text-white'
+                    : 'text-[var(--fw-text-body)] hover:bg-[var(--fw-surface-alt)]'
+                }`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full bg-[var(--fw-brand)]"
+                  aria-hidden="true"
+                />
+                FortiGate
+              </button>
+            )}
+            {vendorAllowed('aws') && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={vendor === 'aws'}
+                onClick={() => onSelectVendor('aws')}
+                className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-semibold rounded transition-colors ${
+                  vendor === 'aws'
+                    ? 'bg-[var(--fw-accent)] text-white'
+                    : 'text-[var(--fw-text-body)] hover:bg-[var(--fw-surface-alt)]'
+                }`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full bg-[var(--fw-brand)]"
+                  aria-hidden="true"
+                />
+                AWS
+              </button>
+            )}
           </div>
         </div>
 
@@ -384,6 +410,22 @@ export function Sidebar({
                 {authUsername}
               </span>
             </div>
+            {isViewer && (
+              <p className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded">
+                <Eye className="w-3 h-3" />
+                Acesso somente leitura
+              </p>
+            )}
+            {role === 'admin' && onOpenUsersModal && (
+              <button
+                type="button"
+                onClick={onOpenUsersModal}
+                className="w-full inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium text-[var(--fw-text-body)] bg-white border border-[var(--fw-border-strong)] rounded hover:bg-[var(--fw-bg)]"
+              >
+                <Users className="w-3 h-3" />
+                Usuários
+              </button>
+            )}
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"

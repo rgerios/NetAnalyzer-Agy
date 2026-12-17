@@ -33,6 +33,43 @@ describe('AuthManager & AlertsEngine', () => {
     }
   });
 
+  it('AuthManager: usuário somente-leitura vê só os vendors liberados e nunca vira admin sem querer', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fwaudit-auth-'));
+    try {
+      const auth = new AuthManager(tmpDir);
+      await auth.init();
+      await auth.createInitialUser('admin', 'Str0ngPassw0rd!');
+
+      // Sem vendor nenhum: não cria
+      await assert.rejects(() => auth.createUser('analista', 'Str0ngPassw0rd!', 'viewer', []));
+
+      await auth.createUser('analista', 'Str0ngPassw0rd!', 'viewer', ['sonicwall', 'aws']);
+      const access = auth.getUserAccess('analista');
+      assert.equal(access?.role, 'viewer');
+      assert.deepEqual([...access!.vendors].sort(), ['aws', 'sonicwall']);
+
+      // Admin sempre reportado com acesso a tudo, independente do que foi passado
+      await auth.createUser('outroadmin', 'Str0ngPassw0rd!', 'admin', ['sonicwall']);
+      assert.deepEqual([...auth.getUserAccess('outroadmin')!.vendors].sort(), ['aws', 'fortigate', 'sonicwall']);
+
+      await auth.updateUserAccess('analista', 'viewer', ['fortigate']);
+      assert.deepEqual(auth.getUserAccess('analista')!.vendors, ['fortigate']);
+
+      const users = auth.listUsers();
+      assert.equal(users.length, 3);
+
+      await auth.deleteUser('analista');
+      assert.equal(auth.getUserAccess('analista'), null);
+
+      // Nunca deixa o banco sem nenhum admin
+      await auth.deleteUser('outroadmin');
+      await assert.rejects(() => auth.updateUserAccess('admin', 'viewer', ['sonicwall']));
+      await assert.rejects(() => auth.deleteUser('admin'));
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('evaluateOverviewAlerts detects port scan from a single source IP', () => {
     const now = new Date().toISOString();
     const syslogs: SyslogEvent[] = Array.from({ length: 12 }, (_, idx) => ({
