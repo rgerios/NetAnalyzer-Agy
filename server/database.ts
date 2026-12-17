@@ -307,6 +307,8 @@ export function buildSyslogSearchText(ev: SyslogEvent): string {
 
 /** Já rodou a limpeza de segredos de logs antigos neste banco? (chave em app_settings) */
 const REDACT_MARKER = 'aws_secrets_redacted_v1';
+/** Já confirmou que não sobra event_at nulo? Evita varrer a tabela toda de novo a cada boot. */
+const EVENT_AT_MARKER = 'syslogs_event_at_backfilled_v1';
 
 export class PostgresStore {
   private pool: Pool | null = null;
@@ -462,12 +464,6 @@ export class PostgresStore {
 
       ALTER TABLE syslogs ADD COLUMN IF NOT EXISTS event_at TIMESTAMPTZ;
       ALTER TABLE syslogs ADD COLUMN IF NOT EXISTS search_text TEXT NOT NULL DEFAULT '';
-      DO $$
-      BEGIN
-        IF EXISTS (SELECT 1 FROM syslogs WHERE event_at IS NULL LIMIT 1) THEN
-          UPDATE syslogs SET event_at = ingested_at WHERE event_at IS NULL;
-        END IF;
-      END $$;
 
       ALTER TABLE sites ADD COLUMN IF NOT EXISTS settings_json JSONB NOT NULL DEFAULT '{}'::jsonb;
 
@@ -606,6 +602,22 @@ export class PostgresStore {
       console.warn(
         '[PostgreSQL] pg_trgm indisponível; busca textual em syslogs sem índice:',
         err instanceof Error ? err.message : err
+      );
+    }
+
+    // Preenche event_at nas linhas antigas (migração feita uma vez). Sem o marcador, o SELECT ... IS
+    // NULL abaixo varreria a tabela toda (hoje ~10M linhas) em todo boot, com o disco da EC2 sendo o
+    // gargalo: é isso que deixava a subida lenta, com 3 backends enfileirados atrás do advisory lock.
+    const marked = await pool.query('SELECT 1 FROM app_settings WHERE key = $1 LIMIT 1', [EVENT_AT_MARKER]);
+    if (!marked.rowCount) {
+      const pending = await pool.query('SELECT 1 FROM syslogs WHERE event_at IS NULL LIMIT 1');
+      if (pending.rowCount) {
+        await pool.query('UPDATE syslogs SET event_at = ingested_at WHERE event_at IS NULL');
+      }
+      await pool.query(
+        `INSERT INTO app_settings (key, value_json, updated_at) VALUES ($1, 'true'::jsonb, NOW())
+         ON CONFLICT (key) DO NOTHING`,
+        [EVENT_AT_MARKER]
       );
     }
   }
