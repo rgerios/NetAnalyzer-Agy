@@ -112,7 +112,7 @@ export function TopBar({
     resources: 'Consumo e recursos',
     'config-history': 'Histórico de configuração',
     reports: 'Relatórios',
-    ai: 'Análise com IA',
+    ai: 'IA Analisando',
     connect: vendor === 'aws' ? 'Contas & Fontes' : 'Localidades & Linux',
   };
 

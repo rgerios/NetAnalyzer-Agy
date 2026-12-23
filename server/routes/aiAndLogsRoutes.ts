@@ -26,6 +26,8 @@ export interface AiAndLogsRoutesOptions {
   getStore: () => DataStore;
   siteFor: (req: express.Request) => FirewallSiteRecord;
   buildOverview: (site: FirewallSiteRecord) => AuditOverview;
+  /** Consumo de banda e recursos do firewall em texto, para o contexto da IA. */
+  resourceContext: (site: FirewallSiteRecord) => Promise<string>;
   schedulePersist: () => void;
   asyncRoute: AsyncRouteWrapper;
 }
@@ -40,6 +42,7 @@ export function registerAiAndLogsRoutes(opts: AiAndLogsRoutesOptions): void {
     getStore,
     siteFor,
     buildOverview,
+    resourceContext,
     schedulePersist,
     asyncRoute,
   } = opts;
@@ -151,6 +154,7 @@ export function registerAiAndLogsRoutes(opts: AiAndLogsRoutesOptions): void {
           syslogs: site.syslogs,
           rules: site.rules,
           nats: site.nats,
+          resourceContext: vendor === 'aws' ? undefined : await resourceContext(site),
           history,
           message,
         });

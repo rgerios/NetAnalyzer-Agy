@@ -111,7 +111,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         : []),
       { id: 'go-troubleshooting', label: 'Troubleshooting (WHOIS, portas e ping)', group: 'Ir para', icon: Radar, keywords: 'whois ip dono rdap asn ping telnet porta conectividade teste', run: go('troubleshooting') },
       { id: 'go-reports', label: 'Relatórios', group: 'Ir para', icon: FileBarChart2, keywords: 'pdf exportar', run: go('reports') },
-      { id: 'go-ai', label: 'Análise com IA', group: 'Ir para', icon: Bot, keywords: 'gemini chat assistente', run: go('ai') },
+      { id: 'go-ai', label: 'IA Analisando', group: 'Ir para', icon: Bot, keywords: 'gemini chat assistente', run: go('ai') },
       { id: 'go-connect', label: 'Localidades, Conexão e Linux', group: 'Ir para', icon: ServerCog, keywords: 'conectar importar api syslog udp', run: go('connect') },
       { id: 'act-refresh', label: 'Atualizar dados agora', group: 'Ações', icon: RefreshCw, keywords: 'recarregar', run: props.onRefresh },
       { id: 'act-alerts', label: 'Limites e alertas', hint: 'configurar', group: 'Ações', icon: Bell, keywords: 'anomalias notificacoes', run: props.onOpenAlertConfig },

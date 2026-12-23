@@ -67,6 +67,7 @@ import { readSonicWallSnmp, type SnmpParams } from './snmpClient.ts';
 import { createConfigHistory } from './configHistory.ts';
 import { fetchSonicOsAudit, fetchSonicOsInterfaceCounters, wasApiPasswordExpired } from './sonicosClient.ts';
 import { SyslogUdpReceiver } from './syslogUdp.ts';
+import { buildResourceContext, type ResourceHistory } from './resourceContext.ts';
 import { registerAiAndLogsRoutes } from './routes/aiAndLogsRoutes.ts';
 import { registerAwsCloudRoutes } from './routes/awsCloudRoutes.ts';
 import { registerRadarAndBehaviorRoutes } from './routes/radarAndBehaviorRoutes.ts';
@@ -2241,18 +2242,80 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
 
   // --- Métricas --------------------------------------------------------------
 
+  async function metricSeries(site: FirewallSiteRecord, hours: number, iface: string | null) {
+    const sinceIso = new Date(Date.now() - hours * HOUR_MS).toISOString();
+    const bucketSeconds = metricBucketSeconds(hours);
+    const samples = usePg
+      ? await pgStore.loadMetricSeries(site.id, sinceIso, bucketSeconds, iface)
+      : bucketMetrics((site.metrics || []).filter((m) => m.ts >= sinceIso), bucketSeconds, iface);
+    return { bucketSeconds, samples };
+  }
+
+  async function interfaceUsage(site: FirewallSiteRecord, hours: number) {
+    const bucketSeconds = usageBucketSeconds(hours);
+    const sinceIso = new Date(Date.now() - hours * HOUR_MS).toISOString();
+    const load = async () => {
+      if (usePg) return pgStore.loadInterfaceBuckets(site.id, sinceIso, bucketSeconds);
+      const samples = (site.metrics || []).filter((m) => m.ts >= sinceIso && m.ifaces);
+      const at = (iso: string) => Math.floor(Date.parse(iso) / 1000 / bucketSeconds) * bucketSeconds * 1000;
+      return { rows: bucketInterfaces(samples, bucketSeconds), times: [...new Set(samples.map((m) => at(m.ts)))] };
+    };
+    const { rows, times } = await load();
+    return { bucketSeconds, interfaces: summarizeInterfaces(rows, times, bucketSeconds) };
+  }
+
+  /** O histórico muda devagar e a consulta pesa no disco: vale por 5 min entre uma pergunta e outra. */
+  const resourceHistoryCache = new Map<string, { at: number; data: Promise<ResourceHistory> }>();
+
+  async function loadResourceHistory(site: FirewallSiteRecord): Promise<ResourceHistory> {
+    const day = (await metricSeries(site, 24, null)).samples;
+    const week = (await metricSeries(site, 168, null)).samples;
+    const month = (await metricSeries(site, 720, null)).samples;
+    const usageDay = (await interfaceUsage(site, 24)).interfaces;
+    const usageWeek = (await interfaceUsage(site, 168)).interfaces;
+    return {
+      day,
+      periods: [
+        { label: 'Últimas 24 h', samples: day },
+        { label: 'Últimos 7 dias', samples: week },
+        { label: 'Últimos 30 dias', samples: month },
+      ],
+      usage: [
+        { label: 'últimas 24 h', list: usageDay },
+        { label: 'últimos 7 dias', list: usageWeek },
+      ],
+    };
+  }
+
+  async function resourceContext(site: FirewallSiteRecord): Promise<string> {
+    let entry = resourceHistoryCache.get(site.id);
+    if (!entry || Date.now() - entry.at > 5 * 60_000) {
+      entry = { at: Date.now(), data: loadResourceHistory(site) };
+      resourceHistoryCache.set(site.id, entry);
+      const created = entry;
+      created.data.catch((err: unknown) => {
+        if (resourceHistoryCache.get(site.id) === created) resourceHistoryCache.delete(site.id);
+        appLog.warn(vendor, 'ai', 'Histórico de consumo indisponível para a IA', err instanceof Error ? err.message : String(err));
+      });
+    }
+    // Banco lento ou com erro não pode impedir a resposta: a IA é avisada de que falta o histórico
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), 20_000);
+    });
+    const history = await Promise.race([entry.data.catch(() => null), timeout]);
+    clearTimeout(timer);
+    return buildResourceContext(liveStatus(site, null), site.telemetry?.interfaces || [], history);
+  }
+
   router.get(
     '/metrics',
     asyncRoute(async (req, res) => {
       const site = siteFor(req);
       const hours = Math.min(720, Math.max(1, Number(req.query.hours || 24)));
-      const sinceIso = new Date(Date.now() - hours * HOUR_MS).toISOString();
       const rawIface = typeof req.query.iface === 'string' ? req.query.iface.trim().slice(0, 40) : '';
       const iface = rawIface || null;
-      const bucketSeconds = metricBucketSeconds(hours);
-      const samples = usePg
-        ? await pgStore.loadMetricSeries(site.id, sinceIso, bucketSeconds, iface)
-        : bucketMetrics((site.metrics || []).filter((m) => m.ts >= sinceIso), bucketSeconds, iface);
+      const { bucketSeconds, samples } = await metricSeries(site, hours, iface);
       res.json({ hours, bucketSeconds, samples, live: liveStatus(site, iface), sync: toSyncStatus(site) });
     })
   );
@@ -2262,16 +2325,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     asyncRoute(async (req, res) => {
       const site = siteFor(req);
       const hours = Math.min(720, Math.max(1, Number(req.query.hours) || 24));
-      const bucketSeconds = usageBucketSeconds(hours);
-      const sinceIso = new Date(Date.now() - hours * HOUR_MS).toISOString();
-      const load = async () => {
-        if (usePg) return pgStore.loadInterfaceBuckets(site.id, sinceIso, bucketSeconds);
-        const samples = (site.metrics || []).filter((m) => m.ts >= sinceIso && m.ifaces);
-        const at = (iso: string) => Math.floor(Date.parse(iso) / 1000 / bucketSeconds) * bucketSeconds * 1000;
-        return { rows: bucketInterfaces(samples, bucketSeconds), times: [...new Set(samples.map((m) => at(m.ts)))] };
-      };
-      const { rows, times } = await load();
-      res.json({ hours, bucketSeconds, interfaces: summarizeInterfaces(rows, times, bucketSeconds) });
+      res.json({ hours, ...(await interfaceUsage(site, hours)) });
     })
   );
 
@@ -2983,6 +3037,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     getStore: () => store,
     siteFor,
     buildOverview,
+    resourceContext,
     schedulePersist: () => schedulePersist(),
     asyncRoute,
   });

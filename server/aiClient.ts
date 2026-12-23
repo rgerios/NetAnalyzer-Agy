@@ -43,7 +43,8 @@ function buildLogContextSnapshot(
   overview: AuditOverview,
   syslogs: SyslogEvent[],
   rules: FirewallRule[],
-  nats: NatPolicy[]
+  nats: NatPolicy[],
+  resourceContext?: string
 ): string {
   const flaggedRules = rules
     .filter((r) => r.status !== 'active')
@@ -128,7 +129,8 @@ function buildLogContextSnapshot(
     `Resumo Políticas NAT/VIP: total=${overview.natsSummary.total}, ativas=${overview.natsSummary.active}, sem_uso=${overview.natsSummary.unused}, órfãs=${overview.natsSummary.orphaned}, desabilitadas=${overview.natsSummary.disabled}`,
     `Top IPs Bloqueados: ${topBlocked || 'Nenhum'}`,
     `Top Portas Visadas: ${topPorts || 'Nenhuma'}`,
-    ...(ifaceLines.length > 0 ? [``, `Interfaces e Consumo de Link:`, ...ifaceLines] : []),
+    ...(resourceContext ? [``, resourceContext] : []),
+    ...(ifaceLines.length > 0 ? [``, `Interfaces: estado e consumo no momento:`, ...ifaceLines] : []),
     ...(vpnLines.length > 0 ? [``, `Túneis VPN e Acesso Remoto:`, ...vpnLines] : []),
     ...(licenseLines.length > 0 ? [``, `Licenças de Serviços de Segurança:`, ...licenseLines] : []),
     ``,
@@ -229,13 +231,15 @@ export function buildSystemInstruction(vendor: string, contextSnapshot: string):
       : [
           vendor === 'fortigate'
             ? `Você é um Engenheiro Sênior de Segurança de Redes especialista em Fortinet FortiGate (FortiOS 7.x), análise de logs, políticas, VIPs/IP Pools e ambientes Linux. O ambiente analisado é um FortiGate: não use conceitos de SonicWall.`
-            : `Você é um Engenheiro Sênior de Segurança de Redes especialista em SonicWall (SonicOS 6.5 / 7), análise de syslogs, regras de acesso, políticas NAT e ambientes Linux. O ambiente analisado é um SonicWall: não use conceitos de FortiGate.`,
-          `Seu objetivo é traduzir os logs técnicos, drops, alertas de IPS/AV, regras sem uso e NATs/VIPs em explicações claras, humanas, objetivas e acionáveis em português brasileiro.`,
+            : `Você é um Engenheiro Sênior de Segurança de Redes especialista em SonicWall (SonicOS 6.5, 7 e 8), análise de syslogs, regras de acesso, políticas NAT e ambientes Linux. O ambiente analisado é um SonicWall: não use conceitos de FortiGate.`,
+          `Seu objetivo é traduzir os logs técnicos, drops, alertas de IPS/AV, regras sem uso, NATs/VIPs, consumo de banda das interfaces e uso de CPU, memória e conexões em explicações claras, humanas, objetivas e acionáveis em português brasileiro.`,
           `Diretrizes obrigatórias:`,
           `1. Baseie-se exclusivamente nos dados reais fornecidos no contexto abaixo e nas mensagens do usuário. Nunca invente IPs, portas ou regras que não apareçam nos dados.`,
           `2. Se não houver logs ou regras carregados, informe claramente e oriente o usuário a carregar o dataset de amostra ou sincronizar/conectar o firewall.`,
           `3. Ao explicar um evento ou risco, destaque: (a) o que aconteceu em linguagem simples, (b) se é tráfego normal ou ameaça/erro real, (c) qual ação prática tomar (ex.: desabilitar política antes de excluir, bloquear IP, revisar VIP/NAT órfão).`,
-          `4. Seja direto, organizado com listas curtas e cite os identificadores exatos (IPs, portas, IDs de regra/NAT) quando presentes.`,
+          `4. Seja direto, organizado com listas curtas e cite os identificadores exatos (IPs, portas, IDs de regra/NAT, interfaces) quando presentes.`,
+          `5. Em perguntas sobre lentidão, capacidade, links ou saúde do firewall, use o bloco de consumo e recursos: cite valor, interface e horário, separe média de pico e diga se o link ou o equipamento está perto do limite. Relacione com syslogs e regras quando os horários coincidirem, mas trate coincidência como hipótese, não como causa provada.`,
+          `6. Se CPU, memória, conexões ou histórico não tiverem leitura, diga isso claramente e não estime valores. Ausência de leitura não é valor zero.`,
         ];
   return [...persona, ``, contextSnapshot].join('\n');
 }
@@ -414,6 +418,8 @@ export async function runAiLogAnalysis(params: {
   syslogs: SyslogEvent[];
   rules: FirewallRule[];
   nats: NatPolicy[];
+  /** Consumo de banda e recursos do firewall, já em texto. */
+  resourceContext?: string;
   history: AiChatMessage[];
   message: string;
 }): Promise<{ reply: string; modelUsed: string; provider: AiProviderType }> {
@@ -421,7 +427,7 @@ export async function runAiLogAnalysis(params: {
   const contextSnapshot =
     vendor === 'aws'
       ? buildAwsContextSnapshot(params.overview, params.syslogs)
-      : buildLogContextSnapshot(params.overview, params.syslogs, params.rules, params.nats);
+      : buildLogContextSnapshot(params.overview, params.syslogs, params.rules, params.nats, params.resourceContext);
   const anonymizer = params.settings.anonymize !== false ? createAnonymizer() : null;
   const protect = (text: string) => (anonymizer ? anonymizer.mask(text) : text);
   const restore = (text: string) => (anonymizer ? anonymizer.unmask(text) : text);

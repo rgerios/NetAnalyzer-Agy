@@ -165,7 +165,7 @@ export function Sidebar({
     { id: 'pcap', label: 'Análise PCAP', icon: FileSearch },
     { id: 'reports', label: 'Relatórios', icon: FileBarChart2 },
     { id: 'troubleshooting', label: 'Troubleshooting', icon: Wrench },
-    { id: 'ai', label: 'Análise com IA', icon: Bot },
+    { id: 'ai', label: 'IA Analisando', icon: Bot },
     { id: 'connect', label: 'Localidades & Linux', icon: ServerCog },
   ];
 

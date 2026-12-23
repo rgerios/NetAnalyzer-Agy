@@ -100,6 +100,8 @@ export function AiAnalystView({
     vendor === 'fortigate'
       ? 'Quais políticas FortiOS, VIPs e IP Pools sem uso devo desabilitar primeiro e por quê?'
       : 'Quais regras de firewall e políticas NAT sem uso devo desabilitar primeiro e por quê?',
+    'Como estão a banda das interfaces, a CPU e a memória? Algum link ou recurso está perto do limite?',
+    'Quando foram os maiores picos de consumo das últimas 24 horas e o que os logs mostram nesses horários?',
     'Há sinais de ataque, varredura de portas (scan) ou força bruta nos syslogs atuais?',
     'Gere um resumo executivo curto em linguagem não técnica para apresentar à diretoria.',
         ];
@@ -125,7 +127,9 @@ export function AiAnalystView({
   }, [vendor]);
 
   useEffect(() => {
-    threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    // Sem conversa não há para onde rolar: a página abriria já abaixo do título
+    if (messages.length === 0 && !sending) return;
+    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [messages, sending]);
 
   useEffect(() => {
@@ -303,13 +307,14 @@ export function AiAnalystView({
             <Bot className="w-4 h-4 text-[var(--fw-accent)] shrink-0" />
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-[var(--fw-heading)] truncate">
-                Analista de Logs {theme.label}
+                IA Analisando: {theme.label}
               </h2>
               <p className="text-[11px] text-[var(--fw-text-muted)] truncate font-mono">
                 {PROVIDER_DEFAULTS[config?.provider || provider].label} ·{' '}
                 {config?.model || model} · Contexto:{' '}
                 {(overview?.totalSyslogs ?? 0).toLocaleString('pt-BR')} logs /{' '}
                 {overview?.rulesSummary.total ?? 0} regras / {overview?.natsSummary.total ?? 0} NATs
+                {vendor !== 'aws' && ' / banda, CPU e memória'}
               </p>
             </div>
           </div>
@@ -334,11 +339,13 @@ export function AiAnalystView({
             <div className="max-w-2xl mx-auto py-8 space-y-5">
               <div>
                 <h3 className="text-base font-semibold text-[var(--fw-heading)]">
-                  Interpretação em linguagem humana dos seus logs e regras ({theme.label})
+                  {vendor === 'aws' ? 'Seus logs explicados em linguagem simples' : 'Seus logs, regras e consumo explicados em linguagem simples'} ({theme.label})
                 </h3>
                 <p className="text-xs text-[var(--fw-text-muted)] mt-1.5 leading-relaxed">
-                  Pergunte sobre qualquer IP, porta, bloqueio de IPS/Antivírus, regra sem uso ou
-                  política NAT/VIP. O assistente lê automaticamente os dados carregados no NetAnalyzer e
+                  {vendor === 'aws'
+                    ? 'Pergunte sobre qualquer IP, erro do ALB, bloqueio do WAF ou fluxo rejeitado.'
+                    : 'Pergunte sobre qualquer IP, porta, bloqueio, regra sem uso ou NAT, e também sobre banda das interfaces, CPU, memória e conexões.'}{' '}
+                  O assistente lê automaticamente os dados carregados no NetAnalyzer e
                   mantém o contexto da conversa.
                 </p>
               </div>
@@ -415,7 +422,7 @@ export function AiAnalystView({
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               rows={2}
-              placeholder="Pergunte sobre um IP, drop, alerta IPS ou cole uma linha de syslog... (Enter envia)"
+              placeholder={vendor === 'aws' ? 'Pergunte sobre um IP, erro ou bloqueio, ou cole uma linha de log (Enter envia)' : 'Pergunte sobre um IP, bloqueio, interface ou CPU, ou cole uma linha de syslog (Enter envia)'}
               className="flex-1 px-3 py-2 text-xs border border-[var(--fw-border-strong)] rounded-md bg-[var(--fw-bg-input)] focus:outline-none focus:ring-2 focus:ring-[var(--fw-accent-mid)] resize-none"
             />
             <button
