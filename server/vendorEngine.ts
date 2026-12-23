@@ -62,7 +62,7 @@ import { parseAwsObject } from './awsParsers.ts';
 import { createAwsSampleDataset } from './awsSampleData.ts';
 import { createSampleDataset } from './sampleData.ts';
 import { AlertEventBuffer, BOTNET_WINDOW_MS } from './alertBuffer.ts';
-import { fetchSonicOsAudit } from './sonicosClient.ts';
+import { fetchSonicOsAudit, wasApiPasswordExpired } from './sonicosClient.ts';
 import { SyslogUdpReceiver } from './syslogUdp.ts';
 import { registerAiAndLogsRoutes } from './routes/aiAndLogsRoutes.ts';
 import { registerAwsCloudRoutes } from './routes/awsCloudRoutes.ts';
@@ -1593,7 +1593,19 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
 
       return { rulesCount: site.rules.length, natsCount: site.nats.length };
     } catch (err) {
-      site.lastSyncError = err instanceof Error ? err.message : 'Erro desconhecido';
+      let failure = err;
+      if (vendor === 'sonicwall') {
+        // O log da recusa chega por UDP e pode ainda estar na fila de entrada
+        flushUdpBuffer();
+        const port = Number(overrides?.port ?? site.connection.port ?? 443);
+        const startedMs = Date.parse(site.lastSyncAttemptAt || '') || Date.now() - 60_000;
+        if (wasApiPasswordExpired(site.syslogs, port, startedMs)) {
+          failure = new Error(
+            'A senha do usuário da API expirou no SonicWall. Troque a senha no firewall e atualize-a em Localidades & Linux. A última configuração lida foi mantida.'
+          );
+        }
+      }
+      site.lastSyncError = failure instanceof Error ? failure.message : 'Erro desconhecido';
       site.consecutiveSyncFailures += 1;
       appLog.error(
         vendor,
@@ -1602,7 +1614,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         site.lastSyncError
       );
       schedulePersist();
-      throw err;
+      throw failure;
     } finally {
       rt.syncing = false;
     }

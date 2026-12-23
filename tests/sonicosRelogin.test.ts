@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, it } from 'node:test';
-import { fetchSonicOsAudit } from '../server/sonicosClient.ts';
+import { fetchSonicOsAudit, wasApiPasswordExpired } from '../server/sonicosClient.ts';
 
 function startMock(handler: (req: http.IncomingMessage, res: http.ServerResponse) => void) {
   return new Promise<{ server: http.Server; port: number }>((resolve) => {
@@ -98,10 +98,20 @@ describe('fetchSonicOsAudit resiliência', () => {
     try {
       await assert.rejects(
         fetchSonicOsAudit({ host: '127.0.0.1', port, protocol: 'http', username: 'u', password: 'p', ignoreTlsErrors: false } as never),
-        /E_DISABLED.*Habilite a SonicOS API/
+        /E_DISABLED.*senha do usuário da API pode ter expirado/
       );
     } finally {
       server.close();
     }
   });
+});
+
+it('reconhece pelo syslog que a senha da API expirou, só na porta da API e na tentativa atual', () => {
+  const now = Date.now();
+  const ev = (ageMs: number, dstPort: number, message: string) => ({ ingestedAt: new Date(now - ageMs).toISOString(), dstPort, message }) as never;
+  const denied = 'User login denied - password expired';
+  assert.equal(wasApiPasswordExpired([ev(10, 80, 'ok'), ev(500, 3423, denied)], 3423, now - 2000), true);
+  assert.equal(wasApiPasswordExpired([ev(500, 4433, denied)], 3423, now - 2000), false);
+  assert.equal(wasApiPasswordExpired([ev(300_000, 3423, denied)], 3423, now - 2000), false);
+  assert.equal(wasApiPasswordExpired([ev(500, 3423, 'User login denied due to bad credentials')], 3423, now - 2000), false);
 });

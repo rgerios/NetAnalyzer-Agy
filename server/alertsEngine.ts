@@ -371,7 +371,7 @@ export function evaluateOverviewAlerts(
       severity: 'critical',
       category: 'collector',
       title: `Sem acesso à API do ${vendorLabel}`,
-      description: `${ctx.consecutiveSyncFailures} tentativas seguidas de sincronização falharam. Último erro: ${ctx.lastSyncError || 'desconhecido'}. O firewall pode estar inacessível ou a credencial foi alterada.`,
+      description: `${ctx.consecutiveSyncFailures} tentativas seguidas de sincronização falharam. Último erro: ${(ctx.lastSyncError || 'desconhecido').replace(/\.$/, '')}.`,
       metricValue: `${ctx.consecutiveSyncFailures} falhas`,
     });
   }

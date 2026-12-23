@@ -1556,7 +1556,8 @@ export class PostgresStore {
     const slim = "payload_json - 'raw' - 'meta' AS ev";
     try {
       await client.query('BEGIN');
-      await client.query('SET LOCAL statement_timeout = 60000');
+      // Em disco lento a primeira leitura passa de 40 s; roda em segundo plano e não segura a API
+      await client.query('SET LOCAL statement_timeout = 180000');
       const recent = await client.query<{ ev: SyslogEvent }>(
         `SELECT ${slim} FROM syslogs
           WHERE site_id = $1 AND ingested_at >= $2 AND (action IN ('drop', 'deny', 'reset') OR priority <= 3)

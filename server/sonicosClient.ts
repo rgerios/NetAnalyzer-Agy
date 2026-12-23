@@ -14,6 +14,7 @@ import type {
   InterfaceTelemetry,
   NatPolicy,
   SecurityServiceLicense,
+  SyslogEvent,
   TelemetrySnapshot,
   VpnTunnelStatus,
 } from './types.ts';
@@ -196,6 +197,19 @@ async function requestSonicOs(
   });
 }
 
+/**
+ * O SonicOS responde "Service disabled" também quando a senha do usuário venceu. Quem conta o motivo
+ * real é o syslog do próprio firewall: recusa por senha expirada na porta da API, na hora da tentativa.
+ */
+export function wasApiPasswordExpired(events: SyslogEvent[], apiPort: number, sinceMs: number): boolean {
+  for (const ev of events) {
+    const at = Date.parse(ev.ingestedAt || '');
+    if (Number.isFinite(at) && at < sinceMs) return false;
+    if (ev.dstPort === apiPort && /login denied.*password expired/i.test(ev.message)) return true;
+  }
+  return false;
+}
+
 export async function fetchSonicOsAudit(params: SonicOsConnectParams): Promise<SonicOsAuditResult> {
   const cleanHost = params.host.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
   const baseUrl = `${params.protocol}://${cleanHost}:${params.port}`;
@@ -359,7 +373,7 @@ export async function fetchSonicOsAudit(params: SonicOsConnectParams): Promise<S
       const first = asRecord(Array.isArray(info) ? info[0] : {});
       const reason = [pickString(first, ['code']), pickString(first, ['message'])].filter(Boolean).join(': ');
       const hint = /E_DISABLED|service disabled/i.test(reason)
-        ? ' Habilite a SonicOS API na administração do firewall.'
+        ? ' A senha do usuário da API pode ter expirado, ou a SonicOS API está desligada no firewall.'
         : '';
       throw new Error(
         `O firewall aceitou o login, mas não entregou regras nem NATs (HTTP ${rulesRes.status}${reason ? `, ${reason}` : ''}).${hint} A última configuração lida foi mantida.`
