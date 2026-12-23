@@ -15,11 +15,11 @@ const GRADE_RGB: Record<PostureGrade, Rgb> = { good: [21, 128, 61], attention: [
 const SEVERITY_RGB: Record<FindingSeverity, Rgb> = { critical: [185, 28, 28], high: [194, 65, 12], medium: [180, 83, 9], low: [100, 116, 139] };
 
 /** A fonte padrão do PDF cobre os acentos do português (Latin-1); o que passar disso vira "?". */
-const l1 = (s: string) => s.replace(/[–—]/g, '-').replace(/[“”]/g, '"').replace(/[^\n\x20-\xFF]/g, '?');
+export const l1 = (s: string) => s.replace(/[–—]/g, '-').replace(/[“”]/g, '"').replace(/[^\n\x20-\xFF]/g, '?');
 const n = (v: number) => v.toLocaleString('pt-BR');
 
 /** Converte o logo (PNG, JPEG ou WebP) em PNG, que o PDF aceita. */
-async function logoPng(dataUri: string): Promise<{ data: string; ratio: number } | null> {
+export async function logoPng(dataUri: string): Promise<{ data: string; ratio: number } | null> {
   try {
     const img = new Image();
     img.src = dataUri;

@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Loader2 } from 'lucide-react';
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { ArrowDown, ArrowUp, Download, FileText, Loader2 } from 'lucide-react';
+import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import type { ReportBranding } from '../../shared/branding.ts';
 import type { AuditOverview, FirewallVendor, InterfaceUsage, LiveTelemetryStatus, MetricPoint } from '../types.ts';
 import { fillTimeline, type TimelineRow } from '../utils/metricTimeline.ts';
+import { downloadCsv } from '../utils/csv.ts';
+import type { ResourcesReport } from '../utils/exportResourcesPdf.ts';
+import { axisTicks, fmtBytes, fmtMbps, formatDateTime, formatTick, RANGES } from '../utils/resourceFormat.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { AXIS_TICK, ChartTip, ChipLegend, GRAD, nfBr, SeriesDefs, strokeFor, type TipRow } from './chartKit.tsx';
-import { axisTicks, fmtMbps, formatDateTime, formatTick, RANGES } from './ResourceHistoryCard.tsx';
+import { InterfaceFilter } from './InterfaceFilter.tsx';
 
 interface Props {
   vendor: FirewallVendor;
@@ -28,17 +32,6 @@ const opt = (v: number | null | undefined, fmt: (n: number) => string) => (v ===
 /** Rótulo curto do eixo: cabe numa linha só. */
 const fmtAxisBand = (v: number) => (v >= 1000 ? `${nfBr(Number((v / 1000).toFixed(1)))} G` : `${nfBr(Number(v.toFixed(v < 10 ? 1 : 0)))} M`);
 const fmtAxisInt = (v: number) => (v >= 1000 ? `${nfBr(Number((v / 1000).toFixed(1)))} mil` : String(v));
-
-function fmtBytes(n: number): string {
-  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
-  let v = n;
-  let i = 0;
-  while (v >= 1000 && i < units.length - 1) {
-    v /= 1000;
-    i += 1;
-  }
-  return `${v.toLocaleString('pt-BR', { maximumFractionDigits: v < 100 && i > 0 ? 1 : 0 })} ${units[i]}`;
-}
 
 function stats(samples: MetricPoint[], avgKey: keyof MetricPoint, peakKey: keyof MetricPoint) {
   const nums = (k: keyof MetricPoint) => samples.map((s) => s[k]).filter((v): v is number => typeof v === 'number');
@@ -88,6 +81,59 @@ function TimeChart({ id, data, hours, toMs, series, fmt, yFmt, yMax }: {
   );
 }
 
+/** Cores distintas entre si para comparar interfaces; a cor acompanha a interface, não a posição. */
+const LINE_COLORS = ['#3b82f6', '#f97316', '#14b8a6', '#a855f7', '#e11d48', '#84a318', '#0ea5e9', '#b45309'];
+
+/** Uma linha por interface, com a soma de entrada e saída. */
+function CompareChart({ items, colors, hours, toMs, bucketSeconds }: {
+  items: InterfaceUsage[];
+  colors: Map<string, string>;
+  hours: number;
+  toMs: number;
+  bucketSeconds: number;
+}) {
+  const from = toMs - hours * 3_600_000;
+  const rows: Array<Record<string, number | null>> = [];
+  (items[0]?.points ?? []).forEach(([t], n) => {
+    const prev = rows[rows.length - 1];
+    // Vazio onde a coleta parou, para a linha não ligar dois momentos distantes
+    if (prev && t - Number(prev.t) > bucketSeconds * 2500) {
+      rows.push({ t: Number(prev.t) + 1000, ...Object.fromEntries(items.map((_, i) => [`s${i}`, null])) });
+    }
+    rows.push({ t, ...Object.fromEntries(items.map((u, i) => [`s${i}`, u.points[n]?.[1] ?? null])) });
+  });
+  const color = (u: InterfaceUsage) => colors.get(u.name) ?? LINE_COLORS[0];
+  return (
+    <div className="h-60">
+      <ResponsiveContainer width="100%" height="100%">
+        <LineChart data={rows} margin={{ top: 8, right: 8, left: -4, bottom: 0 }}>
+          <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
+          <XAxis dataKey="t" type="number" scale="time" domain={[from, toMs]} ticks={axisTicks(from, toMs, hours)} allowDataOverflow tickFormatter={(v: number) => formatTick(v, hours)} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={24} />
+          <YAxis domain={[0, 'auto']} tick={AXIS_TICK} tickLine={false} axisLine={false} width={56} tickFormatter={fmtAxisBand} />
+          <Tooltip cursor={{ stroke: 'var(--fw-border-strong)', strokeDasharray: '3 4' }} content={(p) => (
+            <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} title={(r) => formatDateTime(new Date(Number(r.t)).toISOString())}
+              rows={Object.fromEntries(items.map((u, i) => [`s${i}`, { name: u.name, color: color(u), fmt: fmtMbps }]))} />
+          )} />
+          {items.map((u, i) => (
+            <Line key={u.name} type="monotone" dataKey={`s${i}`} name={u.name} stroke={color(u)} dot={false} strokeWidth={2} isAnimationActive={false} />
+          ))}
+        </LineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+const byNatural = (a: string, b: string) => a.localeCompare(b, 'pt-BR', { numeric: true });
+
+function readFilter(key: string): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(v) ? v.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
 function Sparkline({ points }: { points: Array<[number, number]> }) {
   if (points.length < 2) return <span className="text-xs text-[var(--fw-text-subtle)]">—</span>;
   const max = Math.max(...points.map((p) => p[1]), 0.01);
@@ -102,20 +148,28 @@ function Sparkline({ points }: { points: Array<[number, number]> }) {
   );
 }
 
+const exportBtn =
+  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-sm font-medium bg-white text-[var(--fw-text-body)] border-[var(--fw-border-strong)] hover:bg-[var(--fw-surface-alt)] disabled:opacity-50 disabled:cursor-not-allowed';
 const card = 'bg-white border border-[var(--fw-border)] rounded-lg';
 
 /** Consumo de banda por interface e uso de CPU, memória e conexões, do momento até 30 dias. */
 export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Props) {
   const [hours, setHours] = useState(24);
-  const [iface, setIface] = useState('');
+  const filterKey = `fwaudit:iface-filter:${vendor}:${overview.activeSite.id}`;
+  const [filter, setFilter] = useState<string[]>(() => readFilter(filterKey));
+  /** Interface aberta em detalhe; sem ela o gráfico mostra o filtro ou, sem filtro, as WAN. */
+  const [focus, setFocus] = useState('');
+  const iface = focus || (filter.length === 1 ? filter[0] : '');
   const [resources, setResources] = useState<Series | null>(null);
   const [band, setBand] = useState<Series | null>(null);
-  const [usage, setUsage] = useState<{ hours: number; list: InterfaceUsage[] } | null>(null);
+  const [usage, setUsage] = useState<{ hours: number; toMs: number; bucketSeconds: number; list: InterfaceUsage[] } | null>(null);
   const [live, setLive] = useState<LiveTelemetryStatus | null>(null);
   const [failed, setFailed] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportFailed, setExportFailed] = useState(false);
   const chartRef = useRef<HTMLElement>(null);
   const pick = (name: string) => {
-    setIface(name);
+    setFocus(name);
     const box = chartRef.current?.getBoundingClientRect();
     if (name && box && box.top < 0) {
       const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -136,13 +190,13 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
         const [all, one, ifs] = await Promise.all([
           get<MetricsReply>(`/metrics?hours=${hours}`),
           iface ? get<MetricsReply>(`/metrics?hours=${hours}&iface=${encodeURIComponent(iface)}`) : null,
-          get<{ interfaces: InterfaceUsage[] }>(`/metrics/interfaces?hours=${hours}`),
+          get<{ bucketSeconds: number; interfaces: InterfaceUsage[] }>(`/metrics/interfaces?hours=${hours}`),
         ]);
         if (cancelled) return;
         const pack = (r: MetricsReply, name: string): Series => ({ hours, iface: name, bucketSeconds: r.bucketSeconds, toMs: Date.now(), samples: r.samples ?? [] });
         setResources(pack(all, ''));
         setBand(pack(one ?? all, iface));
-        setUsage({ hours, list: ifs.interfaces ?? [] });
+        setUsage({ hours, toMs: Date.now(), bucketSeconds: ifs.bucketSeconds, list: ifs.interfaces ?? [] });
         setLive(all.live ?? null);
         setFailed(false);
       } catch {
@@ -175,8 +229,34 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
   const hasConn = resRows.some((r) => r.conn !== null);
   const hasBand = bandRows.some((r) => r.rx !== null);
 
-  const list = usage?.list ?? [];
-  const idle = interfaces.filter((i) => !list.some((u) => u.name === i.name)).map((i) => i.name);
+  const allUsage = usage?.list ?? [];
+  const list = filter.length > 0 ? allUsage.filter((u) => filter.includes(u.name)) : allUsage;
+  const options = [...new Set([...interfaces.map((i) => i.name), ...allUsage.map((u) => u.name), ...filter])]
+    .sort(byNatural)
+    .map((name) => ({ name, zone: byName.get(name)?.zone ?? '-' }));
+  const changeFilter = (names: string[]) => {
+    const next = [...new Set(names)].sort(byNatural);
+    setFilter(next);
+    setFocus('');
+    try {
+      localStorage.setItem(filterKey, JSON.stringify(next));
+    } catch {
+      /* sem armazenamento: só não lembra a escolha */
+    }
+  };
+  const colors = new Map(filter.map((name, i) => [name, LINE_COLORS[i % LINE_COLORS.length]]));
+  const comparing = !focus && filter.length > 1;
+  // A lista já vem por consumo: além de oito linhas o gráfico fica ilegível
+  const compared = list.slice(0, LINE_COLORS.length).sort((a, b) => byNatural(a.name, b.name));
+  const sumOf = (k: 'rxAvgMbps' | 'txAvgMbps' | 'rxBytes' | 'txBytes') => list.reduce((s, u) => s + u[k], 0);
+  const sumNow = (k: 'rxMbps' | 'txMbps') => list.reduce((s, u) => s + (byName.get(u.name)?.[k] ?? 0), 0);
+  const idle = options.map((o) => o.name).filter((n) => !allUsage.some((u) => u.name === n) && (filter.length === 0 || filter.includes(n)));
+  const pair = (rx: string, tx: string) => (
+    <>
+      <span className="block whitespace-nowrap"><ArrowDown className="inline w-3 h-3 mr-1 text-teal-600" aria-label="entrada" />{rx}</span>
+      <span className="block whitespace-nowrap"><ArrowUp className="inline w-3 h-3 mr-1 text-violet-600" aria-label="saída" />{tx}</span>
+    </>
+  );
   const topBytes = list.reduce((m, u) => Math.max(m, u.rxBytes + u.txBytes), 0) || 1;
   const rangeLabel = RANGES.find((r) => r.hours === hours)?.label ?? `${hours} h`;
   const firstMs = samples[0] ? Date.parse(samples[0].ts) : null;
@@ -189,6 +269,65 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
     { label: 'WAN, entrada', now: opt(live?.rxMbps ?? (wan.length ? wan.reduce((s, i) => s + i.rxMbps, 0) : null), fmtMbps), avg: opt(wanIn.avg, fmtMbps), peak: opt(wanIn.peak, fmtMbps) },
     { label: 'WAN, saída', now: opt(live?.txMbps ?? (wan.length ? wan.reduce((s, i) => s + i.txMbps, 0) : null), fmtMbps), avg: opt(wanOut.avg, fmtMbps), peak: opt(wanOut.peak, fmtMbps) },
   ];
+
+  // Só exporta quando a tela já mostra o período escolhido, para o arquivo não sair com dados do anterior
+  const canExport = usage !== null && resources !== null && usage.hours === hours && resources.hours === hours;
+  const fileBase = `consumo-${vendor}-${rangeLabel.replace(/\s/g, '')}-${new Date().toLocaleDateString('sv-SE')}`;
+
+  const exportPdf = async () => {
+    if (!usage || !resources) return;
+    setExporting(true);
+    setExportFailed(false);
+    try {
+      const get = async <T,>(path: string): Promise<T> => {
+        const res = await fetch(vendorApiUrl(vendor, path));
+        if (!res.ok) throw new Error(String(res.status));
+        return (await res.json()) as T;
+      };
+      // Sem a identidade do cliente o relatório ainda vale: sai com o cabeçalho padrão
+      const branding = await get<ReportBranding>('/branding').catch(() => null);
+      const details: ResourcesReport['details'] = [];
+      // Uma por vez: o banco do servidor é lento
+      if (filter.length > 0) {
+        for (const u of compared) {
+          const m = await get<{ samples: MetricPoint[]; bucketSeconds: number }>(`/metrics?hours=${hours}&iface=${encodeURIComponent(u.name)}`);
+          details.push({ name: u.name, samples: m.samples, bucketSeconds: m.bucketSeconds });
+        }
+      }
+      const { exportResourcesPdf } = await import('../utils/exportResourcesPdf.ts');
+      await exportResourcesPdf(
+        {
+          vendor,
+          siteName: overview.activeSite.name,
+          model: appliance.model,
+          hours,
+          toMs: usage.toMs,
+          samples: resources.samples,
+          bucketSeconds: resources.bucketSeconds,
+          usageBucketSeconds: usage.bucketSeconds,
+          filter,
+          interfaces: list.map((u) => ({ ...u, zone: byName.get(u.name)?.zone ?? '-' })),
+          charted: compared.map((u) => u.name),
+          idle,
+          details,
+          snmpMissing: vendor === 'sonicwall' && !live?.snmpEnabled,
+        },
+        branding,
+        `${fileBase}.pdf`
+      );
+    } catch {
+      setExportFailed(true);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const exportCsv = () =>
+    downloadCsv(
+      `${fileBase}.csv`,
+      ['Interface', 'Zona', 'Entrada média (Mbps)', 'Saída média (Mbps)', 'Entrada pico (Mbps)', 'Saída pico (Mbps)', 'Entrada (bytes)', 'Saída (bytes)', 'Total (bytes)'],
+      list.map((u) => [u.name, byName.get(u.name)?.zone ?? '', u.rxAvgMbps, u.txAvgMbps, u.rxPeakMbps, u.txPeakMbps, u.rxBytes, u.txBytes, u.rxBytes + u.txBytes])
+    );
 
   const noLoadText =
     vendor === 'sonicwall' && !live?.snmpEnabled
@@ -216,6 +355,7 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
               : 'O sistema guarda um mês de histórico.'}
           </p>
         </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-2">
         <div className="flex gap-1.5" role="group" aria-label="Período">
           {RANGES.map((r) => (
             <button
@@ -233,7 +373,23 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
             </button>
           ))}
         </div>
+        <div className="flex gap-1.5" role="group" aria-label="Relatório">
+          <button type="button" onClick={() => void exportPdf()} disabled={!canExport || exporting} className={exportBtn}>
+            {exporting ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <FileText className="w-4 h-4" aria-hidden="true" />}
+            {exporting ? 'Gerando…' : 'Relatório PDF'}
+          </button>
+          <button type="button" onClick={exportCsv} disabled={!canExport || list.length === 0} className={exportBtn}>
+            <Download className="w-4 h-4" aria-hidden="true" /> CSV
+          </button>
+        </div>
+        </div>
       </div>
+
+      {exportFailed && (
+        <p role="alert" className="px-4 py-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg">
+          Não foi possível gerar o relatório. Tente de novo.
+        </p>
+      )}
 
       {failed && (
         <p role="alert" className="px-4 py-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg">
@@ -261,33 +417,56 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
         )
       ) : (
         <>
+          <InterfaceFilter options={options} selected={filter} colors={colors} onChange={changeFilter} />
+
           <section ref={chartRef} className={`${card} p-4 scroll-mt-4`}>
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <h3 className="text-sm font-semibold text-[var(--fw-heading)]">
-                Banda: {band?.iface ? `${band.iface}${byName.get(band.iface)?.zone ? ` (${byName.get(band.iface)?.zone})` : ''}` : 'todas as WAN'}
+                Banda:{' '}
+                {comparing
+                  ? `${compared.map((u) => u.name).join(', ') || filter.join(', ')} (entrada + saída)`
+                  : band?.iface
+                    ? `${band.iface}${byName.get(band.iface)?.zone ? ` (${byName.get(band.iface)?.zone})` : ''}`
+                    : 'todas as WAN'}
               </h3>
-              {iface && (
-                <button type="button" onClick={() => setIface('')} className="text-sm font-medium text-[var(--fw-accent)] hover:underline">
-                  Ver todas as WAN
+              {focus && filter.length !== 1 && (
+                <button type="button" onClick={() => setFocus('')} className="text-sm font-medium text-[var(--fw-accent)] hover:underline">
+                  {filter.length > 1 ? `Comparar as ${filter.length} escolhidas` : 'Ver todas as WAN'}
                 </button>
               )}
             </div>
-            <ChipLegend items={[{ color: GRAD.teal[0], label: 'Entrada' }, { color: GRAD.violet[0], label: 'Saída' }]} />
-            {hasBand && band ? (
-              <TimeChart id="res-band" data={bandRows} hours={band.hours} toMs={band.toMs} fmt={fmtMbps} yFmt={fmtAxisBand} series={[{ key: 'rx', name: 'Entrada', grad: 'teal' }, { key: 'tx', name: 'Saída', grad: 'violet' }]} />
+            {comparing ? (
+              compared.length > 0 && usage ? (
+                <>
+                  <ChipLegend items={compared.map((u) => ({ color: colors.get(u.name) ?? LINE_COLORS[0], label: u.name }))} />
+                  <CompareChart items={compared} colors={colors} hours={usage.hours} toMs={usage.toMs} bucketSeconds={usage.bucketSeconds} />
+                  {list.length > compared.length && (
+                    <p className="text-xs text-[var(--fw-text-muted)] mt-1">O gráfico mostra as {compared.length} que mais consumiram; a tabela mostra todas as escolhidas.</p>
+                  )}
+                </>
+              ) : (
+                empty('Nenhuma leitura destas interfaces neste período.')
+              )
             ) : (
-              empty('Nenhuma leitura de banda neste período.')
+              <>
+                <ChipLegend items={[{ color: GRAD.teal[0], label: 'Entrada' }, { color: GRAD.violet[0], label: 'Saída' }]} />
+                {hasBand && band ? (
+                  <TimeChart id="res-band" data={bandRows} hours={band.hours} toMs={band.toMs} fmt={fmtMbps} yFmt={fmtAxisBand} series={[{ key: 'rx', name: 'Entrada', grad: 'teal' }, { key: 'tx', name: 'Saída', grad: 'violet' }]} />
+                ) : (
+                  empty('Nenhuma leitura de banda neste período.')
+                )}
+              </>
             )}
           </section>
 
           <section className={`${card} overflow-hidden`}>
             <div className="px-4 pt-4 pb-2">
               <h3 className="text-sm font-semibold text-[var(--fw-heading)]">Consumo por interface em {rangeLabel}</h3>
-              <p className="text-xs text-[var(--fw-text-muted)] mt-0.5">Clique em uma interface para ver o gráfico dela acima.</p>
+              <p className="text-xs text-[var(--fw-text-muted)] mt-0.5">Clique em uma interface para ver a entrada e a saída dela no gráfico acima.</p>
             </div>
             {list.length === 0 ? (
               <p className="px-4 pb-4 text-sm text-[var(--fw-text-muted)]">
-                {usage ? 'Ainda não há leitura por interface neste período.' : 'Carregando…'}
+                {!usage ? 'Carregando…' : filter.length > 0 ? 'As interfaces escolhidas não tiveram tráfego neste período.' : 'Ainda não há leitura por interface neste período.'}
               </p>
             ) : (
               <div className="overflow-x-auto">
@@ -306,13 +485,7 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
                     {list.map((u) => {
                       const i = byName.get(u.name);
                       const total = u.rxBytes + u.txBytes;
-                      const active = iface === u.name;
-                      const pair = (rx: string, tx: string) => (
-                        <>
-                          <span className="block whitespace-nowrap"><ArrowDown className="inline w-3 h-3 mr-1 text-teal-600" aria-label="entrada" />{rx}</span>
-                          <span className="block whitespace-nowrap"><ArrowUp className="inline w-3 h-3 mr-1 text-violet-600" aria-label="saída" />{tx}</span>
-                        </>
-                      );
+                      const active = focus === u.name;
                       return (
                         <tr key={u.name} onClick={() => pick(active ? '' : u.name)} className={`cursor-pointer border-b last:border-b-0 border-[var(--fw-border)] ${active ? 'bg-[var(--fw-surface-alt)]' : 'hover:bg-[var(--fw-surface-alt)]'}`}>
                           <td className="px-4 py-2.5">
@@ -338,10 +511,26 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
                       );
                     })}
                   </tbody>
+                  {filter.length > 1 && list.length > 1 && (
+                    <tfoot>
+                      <tr className="border-t border-[var(--fw-border-strong)]">
+                        <th scope="row" className="px-4 py-2.5 text-left font-semibold text-[var(--fw-heading)]">Total do filtro</th>
+                        <td className="px-3 py-2.5 text-xs tabular-nums text-right">{pair(fmtMbps(sumNow('rxMbps')), fmtMbps(sumNow('txMbps')))}</td>
+                        <td className="px-3 py-2.5 text-xs tabular-nums text-right">{pair(fmtMbps(sumOf('rxAvgMbps')), fmtMbps(sumOf('txAvgMbps')))}</td>
+                        {/* Picos acontecem em horários diferentes: somá-los daria um valor que nunca existiu */}
+                        <td className="px-3 py-2.5 text-xs text-right text-[var(--fw-text-muted)]">—</td>
+                        <td className="px-3 py-2.5">
+                          <span className="tabular-nums font-medium text-[var(--fw-heading)]">{fmtBytes(sumOf('rxBytes') + sumOf('txBytes'))}</span>
+                          <span className="block text-xs tabular-nums text-[var(--fw-text-muted)]">{fmtBytes(sumOf('rxBytes'))} entrada · {fmtBytes(sumOf('txBytes'))} saída</span>
+                        </td>
+                        <td />
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
             )}
-            {list.length > 0 && idle.length > 0 && (
+            {usage && idle.length > 0 && (
               <p className="px-4 py-3 border-t border-[var(--fw-border)] text-xs text-[var(--fw-text-muted)]">
                 Sem tráfego no período: {idle.join(', ')}.
               </p>
