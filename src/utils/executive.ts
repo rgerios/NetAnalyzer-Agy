@@ -51,9 +51,19 @@ export function toExecutiveEnv(vendor: FirewallVendor, overview: AuditOverview, 
 type Advice = { title: (n: number) => string; why: string; recommendation: string };
 const many = (one: string, other: string) => (n: number) => `${n.toLocaleString('pt-BR')} ${n === 1 ? one : other}`;
 
-const ALERT_ADVICE: Record<AlertCategory, Advice> = {
+/** O motor de alertas separa o ataque já barrado e a máquina interna suspeita: a mensagem ao gestor é outra. */
+type AlertTopic = AlertCategory | 'ips-contained' | 'ips-internal';
+function topicOf(a: { id: string; category: AlertCategory }): AlertTopic {
+  if (a.id === 'ips-contained') return 'ips-contained';
+  if (a.id.startsWith('ips-internal-')) return 'ips-internal';
+  return a.category;
+}
+
+const ALERT_ADVICE: Record<AlertTopic, Advice> = {
+  'ips-internal': { title: many('máquina interna em atividade suspeita', 'máquinas internas em atividade suspeita'), why: 'Um equipamento da rede tentou contato com endereços ligados a ataques e pode estar infectado.', recommendation: 'Isolar e examinar a máquina antes de devolvê-la à rede.' },
+  'ips-contained': { title: () => 'Ataques externos bloqueados', why: 'A proteção barrou tentativas vindas da internet no período recente.', recommendation: 'Manter o bloqueio e revisar se os serviços expostos na internet são mesmo necessários.' },
   malware: { title: many('detecção de malware', 'detecções de malware'), why: 'Um arquivo ou acesso malicioso foi identificado na rede.', recommendation: 'Verificar os computadores envolvidos e confirmar que o antivírus deles está atualizado.' },
-  ips: { title: many('origem com tentativa de ataque', 'origens com tentativas de ataque'), why: 'Endereços conhecidos por ataques tentaram alcançar a rede.', recommendation: 'Confirmar que foram bloqueados e revisar os serviços expostos na internet que eles procuraram.' },
+  ips: { title: many('origem com tentativa de ataque', 'origens com tentativas de ataque'), why: 'O firewall identificou o ataque, mas nem tudo consta como bloqueado.', recommendation: 'Verificar o que passou e bloquear as origens.' },
   auth: { title: many('alerta de falhas de login', 'alertas de falhas de login'), why: 'Muitas tentativas de acesso recusadas podem indicar alguém adivinhando senhas.', recommendation: 'Restringir a administração a endereços conhecidos e exigir segundo fator.' },
   'critical-log': { title: many('falha grave registrada', 'falhas graves registradas'), why: 'O próprio equipamento classificou o evento como grave.', recommendation: 'Analisar cada evento e corrigir a causa com o responsável pela rede.' },
   anomaly: { title: many('comportamento fora do padrão', 'comportamentos fora do padrão'), why: 'O tráfego fugiu do normal, como em uma varredura de portas ou um pico repentino.', recommendation: 'Identificar a origem e bloqueá-la se não for conhecida.' },
@@ -81,23 +91,24 @@ const FINDING_ADVICE: Record<string, { why: string; recommendation: string }> = 
 
 /** Alertas do mesmo assunto viram uma ação só, mesmo em ambientes diferentes: a recomendação é a mesma. */
 function alertActions(envs: ExecutiveEnv[]): ExecutiveAction[] {
-  const groups = new Map<AlertCategory, { critical: boolean; byVendor: Map<FirewallVendor, number> }>();
+  const groups = new Map<AlertTopic, { critical: boolean; byVendor: Map<FirewallVendor, number> }>();
   for (const env of envs) {
     for (const a of env.overview.alerts ?? []) {
-      const g = groups.get(a.category) ?? { critical: false, byVendor: new Map<FirewallVendor, number>() };
+      const topic = topicOf(a);
+      const g = groups.get(topic) ?? { critical: false, byVendor: new Map<FirewallVendor, number>() };
       g.critical = g.critical || a.severity === 'critical';
       g.byVendor.set(env.vendor, (g.byVendor.get(env.vendor) ?? 0) + 1);
-      groups.set(a.category, g);
+      groups.set(topic, g);
     }
   }
-  return [...groups].flatMap(([category, g]) => {
-    const advice = ALERT_ADVICE[category];
+  return [...groups].flatMap(([topic, g]) => {
+    const advice = ALERT_ADVICE[topic];
     if (!advice) return [];
     const vendors = [...g.byVendor].sort((a, b) => b[1] - a[1]).map(([v]) => v);
     const count = [...g.byVendor.values()].reduce((sum, c) => sum + c, 0);
     return [
       {
-        key: `alert:${category}`,
+        key: `alert:${topic}`,
         vendor: vendors[0],
         vendors,
         severity: g.critical ? ('critical' as const) : ('medium' as const),

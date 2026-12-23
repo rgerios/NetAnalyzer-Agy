@@ -150,4 +150,40 @@ describe('AuthManager & AlertsEngine', () => {
     assert.ok(real.some((a) => a.category === 'critical-log'));
     assert.ok(real.some((a) => a.category === 'auth'));
   });
+
+  it('ataque externo bloqueado vira um aviso; interno, não bloqueado ou malware confirmado seguem críticos', () => {
+    const now = new Date().toISOString();
+    const ev = (id: string, patch: Partial<SyslogEvent>) =>
+      ({
+        id, timestamp: now, ingestedAt: now, firewallHost: 'fw', serialNumber: 'S', priority: 4, severity: 'warning',
+        categoryCode: '0', categoryName: 'Sistema', messageId: '1', action: 'drop', srcIp: '8.8.4.4', srcPort: 1,
+        srcZone: 'WAN', dstIp: '10.0.0.5', dstPort: 443, dstZone: 'LAN', protocol: 'tcp', bytesSent: 0, bytesRcvd: 0,
+        message: '', raw: '', ...patch,
+      }) as SyslogEvent;
+    const alerts = evaluateOverviewAlerts(
+      { interfaces: [], vpns: [], licenses: [] },
+      [
+        ev('w1', { categoryCode: '512', action: 'deny', srcIp: '13.215.174.247', message: 'WAF BLOCK · regra GeoIPBlockOthers' }),
+        ev('w2', { action: 'system', srcIp: '165.154.163.10', message: 'Suspected Botnet initiator blocked: Initiator IP:165.154.163.10' }),
+        ev('i', { srcIp: '172.16.200.76', message: 'Suspected Botnet responder blocked: Responder IP:47.237.25.208' }),
+        ev('p', { action: 'allow', srcIp: '45.1.1.1', message: 'IPS Detection Alert: exploit attempt' }),
+        ev('a1', { action: 'system', srcIp: '69.171.211.202', message: 'Gateway Anti-Virus Status: PENDING. File forwarding to Sandbox truncated. http://x.com/malware/exploit' }),
+        ev('a2', { action: 'system', srcIp: '69.171.211.203', message: 'Gateway Anti-Virus Status: File sent to Sandbox, awaiting receipt confirmation. http://x.com/a' }),
+        ev('a3', { srcIp: '69.171.211.204', message: 'Gateway Anti-Virus Status: BAD. Sandbox verdict received for http://x.com/a' }),
+        ...Array.from({ length: 250 }, (_, i) => ev(`e${i}`, { srcIp: '9.9.9.9', message: 'Connection denied' })),
+        ...Array.from({ length: 250 }, (_, i) => ev(`n${i}`, { srcIp: '192.168.0.222', message: 'Connection denied' })),
+      ],
+      DEFAULT_ALERT_SETTINGS,
+      'sonicwall',
+      { nowMs: Date.parse(now) }
+    );
+    const sev = Object.fromEntries(alerts.map((a) => [a.id, a.severity]));
+    assert.equal(sev['ips-contained'], 'warning');
+    assert.match(alerts.find((a) => a.id === 'ips-contained')!.title, /2 origens externas/);
+    assert.equal(sev['ips-internal-172.16.200.76'], 'critical');
+    assert.equal(sev['ips-45.1.1.1'], 'critical');
+    assert.equal(sev['susp-9.9.9.9'], 'warning');
+    assert.equal(sev['susp-192.168.0.222'], 'critical');
+    assert.deepEqual(alerts.filter((a) => a.category === 'malware').map((a) => a.sourceIp), ['69.171.211.204']);
+  });
 });

@@ -8,6 +8,8 @@ import type {
   TelemetrySnapshot,
 } from './types.ts';
 
+import { isPrivateOrLocal } from './pcap/ipaddr.ts';
+
 export const DEFAULT_ALERT_SETTINGS: AlertSettings = {
   bandwidthUtilizationLimitPercent: 80,
   bandwidthMbpsLimit: 0,
@@ -103,7 +105,28 @@ function isAdminLoginFailure(ev: SyslogEvent): boolean {
   );
 }
 
+/** Andamento da análise do antivírus (limpo, pendente, enviado ao sandbox): só um veredito ruim é ameaça. */
+function isHarmlessAvStatus(ev: SyslogEvent): boolean {
+  const m = /anti-?virus status:(.*)/i.exec(ev.message);
+  return !!m && !/\b(bad|malicious|infected|virus|malware)\b/i.test(m[1].replace(/https?:\/\/\S*/gi, ''));
+}
+
+/** O ataque foi barrado pelo firewall ou WAF. */
+function isBlockedEvent(ev: SyslogEvent): boolean {
+  return (
+    ev.action === 'drop' ||
+    ev.action === 'deny' ||
+    ev.action === 'reset' ||
+    /^suspected botnet (initiator|responder) blocked/i.test(ev.message)
+  );
+}
+
+function isExternalIp(ip: string | undefined): boolean {
+  return !!ip && /[.:]/.test(ip) && !isPrivateOrLocal(ip);
+}
+
 function isIpsEvent(ev: SyslogEvent): boolean {
+  if (isHarmlessAvStatus(ev)) return false;
   if (ev.categoryCode === '512') return true;
   return /\b(ips|ids)\b|intrusion|et scan|port\s*scan|exploit|syn\s*flood|ddos|brute\s*force|spoof|botnet|malicious|sql\s*injection/i.test(
     ev.message
@@ -117,8 +140,7 @@ function isRoutineBlock(ev: SyslogEvent): boolean {
 }
 
 function isMalwareEvent(ev: SyslogEvent): boolean {
-  // "Gateway Anti-Virus Status: GOOD" é o antivírus dizendo que o arquivo está limpo.
-  if (/anti-?virus status:\s*good/i.test(ev.message) || isRoutineBlock(ev)) return false;
+  if (isHarmlessAvStatus(ev) || isRoutineBlock(ev)) return false;
   if (ev.categoryCode === '2048') return true;
   return /anti-?virus|trojan|malware|ransomware|capture\s*atp|spyware|worm|backdoor|virus/i.test(
     ev.message
@@ -502,7 +524,7 @@ export function evaluateOverviewAlerts(
     if (settings.anomalyDetectionEnabled && settings.portScanUniquePortsThreshold >= 2) {
       const scanByIp = new Map<
         string,
-        { ports: Set<number>; zone: string; count: number; lastSeenAt: string }
+        { ports: Set<number>; zone: string; count: number; lastSeenAt: string; allBlocked: boolean }
       >();
 
       for (const ev of syslogs) {
@@ -520,9 +542,11 @@ export function evaluateOverviewAlerts(
           zone: ev.srcZone,
           count: 0,
           lastSeenAt: ev.timestamp,
+          allBlocked: true,
         };
         entry.ports.add(ev.dstPort);
         entry.count += 1;
+        entry.allBlocked = entry.allBlocked && isBlockedEvent(ev);
         if (ev.timestamp > entry.lastSeenAt) entry.lastSeenAt = ev.timestamp;
         scanByIp.set(ev.srcIp, entry);
       }
@@ -539,7 +563,9 @@ export function evaluateOverviewAlerts(
         alerts.push({
           id: `anomaly-scan-${ip}`,
           severity:
-            info.ports.size >= settings.portScanUniquePortsThreshold * 3 ? 'critical' : 'warning',
+            info.ports.size >= settings.portScanUniquePortsThreshold * 3 && !(info.allBlocked && isExternalIp(ip))
+              ? 'critical'
+              : 'warning',
           category: 'anomaly',
           title: `Varredura multi-porta detectada (${ip})`,
           description: `A origem ${ip} (zona ${info.zone}) tentou alcançar ${info.ports.size} portas distintas bloqueadas (${portsLabel}${sortedPorts.length > 6 ? '...' : ''}) em ${info.count} evento(s) nos últimos ${windowLabel} (critério: ≥ ${settings.portScanUniquePortsThreshold} portas).`,
@@ -565,6 +591,7 @@ export function evaluateOverviewAlerts(
         count: number;
         lastSeenAt: string;
         sampleMsg: string;
+        allBlocked: boolean;
         ports: Set<string>;
         zone: string;
       }
@@ -578,10 +605,12 @@ export function evaluateOverviewAlerts(
         count: 0,
         lastSeenAt: ev.timestamp,
         sampleMsg: ev.message,
+        allBlocked: true,
         ports: new Set<string>(),
         zone: ev.srcZone,
       };
       entry.count += 1;
+      entry.allBlocked = entry.allBlocked && isBlockedEvent(ev);
       if (ev.timestamp > entry.lastSeenAt) {
         entry.lastSeenAt = ev.timestamp;
         entry.sampleMsg = ev.message;
@@ -592,24 +621,52 @@ export function evaluateOverviewAlerts(
       ipsGroups.set(ip, entry);
     }
 
+    // Ataque de fora que foi barrado é a proteção funcionando: um aviso só, com a contagem.
+    const contained = [...ipsGroups.entries()]
+      .filter(([ip, info]) => info.allBlocked && isExternalIp(ip))
+      .sort((a, b) => b[1].count - a[1].count);
+    if (contained.length > 0) {
+      const events = contained.reduce((sum, [, info]) => sum + info.count, 0);
+      const origins = contained.length === 1 ? '1 origem externa' : `${contained.length} origens externas`;
+      alerts.push({
+        id: 'ips-contained',
+        severity: 'warning',
+        category: 'ips',
+        title: `Ataques bloqueados de ${origins}`,
+        description: `${events} evento(s) bloqueado(s) nos últimos ${windowLabel}. Principais: ${contained
+          .slice(0, 5)
+          .map(([ip, info]) => `${ip} (${info.count})`)
+          .join(', ')}. Exemplo: "${contained[0][1].sampleMsg}"`,
+        metricValue: `${events} bloqueado(s)`,
+        sourceIp: contained[0][0],
+        eventCount: events,
+        lastSeenAt: contained.reduce((last, [, info]) => (info.lastSeenAt > last ? info.lastSeenAt : last), ''),
+        syslogFilterQuery: contained[0][0],
+        aiPrompt: `O ${vendorLabel} bloqueou ${events} evento(s) de ataque de ${origins} em ${windowLabel} (ex.: "${contained[0][1].sampleMsg}"). Há algo a reforçar ou é ruído normal da internet?`,
+      });
+    }
+
+    const containedIps = new Set(contained.map(([ip]) => ip));
     const topIps = [...ipsGroups.entries()]
+      .filter(([ip]) => !containedIps.has(ip))
       .sort((a, b) => b[1].count - a[1].count)
       .slice(0, MAX_ALERTS_PER_GROUP);
     for (const [ip, info] of topIps) {
       const portInfo =
         info.ports.size > 0 ? ` Portas alvo: ${[...info.ports].slice(0, 4).join(', ')}.` : '';
+      const internal = ip !== 'Desconhecida' && !isExternalIp(ip);
       alerts.push({
-        id: `ips-${ip}`,
+        id: internal ? `ips-internal-${ip}` : `ips-${ip}`,
         severity: 'critical',
         category: 'ips',
-        title: `Alerta IPS de origem maliciosa: ${ip}`,
+        title: internal ? `Máquina interna em atividade suspeita: ${ip}` : `Alerta IPS de origem maliciosa: ${ip}`,
         description: `${info.count} evento(s) IPS/IDS na zona ${info.zone}.${portInfo} Assinatura: "${info.sampleMsg}"`,
         metricValue: `${info.count} evento(s) IPS`,
         sourceIp: ip,
         eventCount: info.count,
         lastSeenAt: info.lastSeenAt,
         syslogFilterQuery: ip !== 'Desconhecida' ? ip : 'IPS',
-        aiPrompt: `Analise o alerta de IPS envolvendo a origem maliciosa ${ip} (zona ${info.zone}, mensagem: "${info.sampleMsg}") e me diga o nível de risco real e quais medidas tomar no ${vendorLabel}.`,
+        aiPrompt: `Analise o alerta de IPS envolvendo a origem ${internal ? 'interna' : 'maliciosa'} ${ip} (zona ${info.zone}, mensagem: "${info.sampleMsg}") e me diga o nível de risco real e quais medidas tomar no ${vendorLabel}.`,
       });
     }
   }
@@ -731,7 +788,8 @@ export function evaluateOverviewAlerts(
         const isHighRepeat = info.count >= settings.suspiciousBlockThreshold * 4;
         alerts.push({
           id: `susp-${ip}`,
-          severity: isHighRepeat ? 'critical' : 'warning',
+          // Insistência de fora já está barrada; de dentro, pode ser máquina comprometida
+          severity: isHighRepeat && !isExternalIp(ip) ? 'critical' : 'warning',
           category: 'suspicious-traffic',
           title: `Logs suspeitos e varredura bloqueada de ${ip}`,
           description: `${info.count} bloqueio(s) nos últimos ${windowLabel} a partir da zona ${info.zone} (${info.sensitiveCount} em portas sensíveis) visando ${portsLabel}.`,

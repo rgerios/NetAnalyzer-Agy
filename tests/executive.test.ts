@@ -70,4 +70,11 @@ describe('resumo executivo', () => {
     assert.deepEqual(s.countries.map((c) => c.code), ['BR']);
     assert.equal(s.blocked, 12);
   });
+
+  it('separa ataque já bloqueado de máquina interna suspeita', () => {
+    const s = buildExecutiveSummary([
+      toExecutiveEnv('sonicwall', overview({ alerts: [{ id: 'ips-contained', category: 'ips', severity: 'warning' }, { id: 'ips-internal-10.0.0.9', category: 'ips', severity: 'critical' }] }), null),
+    ]);
+    assert.deepEqual(s.actions.map((a) => [a.key, a.severity]), [['alert:ips-internal', 'critical'], ['alert:ips-contained', 'medium']]);
+  });
 });
