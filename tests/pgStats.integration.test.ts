@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
 import { buildSyslogSearchText, decodeSyslogCursor, PostgresStore, SYSLOG_COUNT_CAP, SyslogSearchTimeoutError } from '../server/database.ts';
+import { bucketMetrics } from '../server/liveTelemetry.ts';
 import type { SyslogEvent } from '../server/types.ts';
 
 /**
@@ -79,6 +80,17 @@ describe('contadores de syslog no PostgreSQL', { skip: !URL }, () => {
        VALUES ($1, 'sonicwall', 'Teste', '{}', '{}', '{}', '{}', now(), now())`,
       [SITE]
     );
+  });
+
+  it('agrupa as métricas no banco igual à conta em memória', async () => {
+    const t0 = Math.floor(Date.now() / HOUR) * HOUR - 2 * HOUR;
+    const mk = (min: number, rx: number, extra: object = {}) => ({ ts: new Date(t0 + min * 60_000).toISOString(), cpuPercent: null, memoryPercent: null, activeConnections: null, wanRxMbps: rx, wanTxMbps: rx / 2, ...extra });
+    const samples = [mk(0, 0), mk(5, 10), mk(6, 30, { cpuPercent: 40, ifaces: { X1: [30, 15] as [number, number] } }), mk(30, 50, { ifaces: { X2: [50, 25] as [number, number] } })];
+    for (const m of samples) await store.insertMetric(SITE, m);
+    for (const iface of [null, 'X1']) {
+      assert.deepEqual(await store.loadMetricSeries(SITE, new Date(t0).toISOString(), 300, iface), bucketMetrics(samples, 300, iface));
+    }
+    await store.deleteMetrics(SITE);
   });
 
   it('não calcula nada até o backfill, e o backfill reflete a tabela', async () => {

@@ -210,6 +210,43 @@ export function wasApiPasswordExpired(events: SyslogEvent[], apiPort: number, si
   return false;
 }
 
+/** Só os contadores das interfaces, para medir banda entre as sincronizações completas. */
+export async function fetchSonicOsInterfaceCounters(
+  params: SonicOsConnectParams
+): Promise<{ atMs: number; interfaces: Array<{ name: string; rxBytes: number; txBytes: number }> }> {
+  const cleanHost = params.host.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const baseUrl = `${params.protocol}://${cleanHost}:${params.port}`;
+  const headers: Record<string, string> = {
+    Authorization: `Basic ${Buffer.from(`${params.username}:${params.password}`).toString('base64')}`,
+  };
+  const { ignoreTlsErrors } = params;
+  const login = await requestSonicOs(baseUrl, '/api/sonicos/auth', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ override: false }),
+    ignoreTlsErrors,
+  });
+  if (login.status >= 400) throw new Error(`login recusado (${login.status})`);
+  const cookies = login.headers['set-cookie'];
+  if (cookies?.length) headers.Cookie = cookies.map((c) => c.split(';')[0]).join('; ');
+  const token = pickString(asRecord(login.data), ['token', 'access_token']);
+  if (token) headers.Authorization = `Bearer ${token}`;
+  try {
+    const res = await requestSonicOs(baseUrl, '/api/sonicos/reporting/interfaces/ipv4/statistics', { headers, ignoreTlsErrors });
+    const atMs = Date.now();
+    const interfaces = extractArray(res.data, ['interfaces', 'interface', 'interface_statistics']).flatMap((i) => {
+      const name = pickString(i, ['interface_name', 'name']);
+      const rxBytes = pickNumber(i, ['rx_bytes']);
+      const txBytes = pickNumber(i, ['tx_bytes']);
+      return name && rxBytes !== null && txBytes !== null ? [{ name: name.toUpperCase(), rxBytes, txBytes }] : [];
+    });
+    if (res.status >= 400 || interfaces.length === 0) throw new Error(`sem contadores de interface (${res.status})`);
+    return { atMs, interfaces };
+  } finally {
+    await requestSonicOs(baseUrl, '/api/sonicos/auth', { method: 'DELETE', headers, ignoreTlsErrors }).catch(() => undefined);
+  }
+}
+
 export async function fetchSonicOsAudit(params: SonicOsConnectParams): Promise<SonicOsAuditResult> {
   const cleanHost = params.host.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
   const baseUrl = `${params.protocol}://${cleanHost}:${params.port}`;

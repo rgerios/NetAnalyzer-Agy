@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, it } from 'node:test';
-import { fetchSonicOsAudit, wasApiPasswordExpired } from '../server/sonicosClient.ts';
+import { fetchSonicOsAudit, fetchSonicOsInterfaceCounters, wasApiPasswordExpired } from '../server/sonicosClient.ts';
 
 function startMock(handler: (req: http.IncomingMessage, res: http.ServerResponse) => void) {
   return new Promise<{ server: http.Server; port: number }>((resolve) => {
@@ -114,4 +114,27 @@ it('reconhece pelo syslog que a senha da API expirou, só na porta da API e na t
   assert.equal(wasApiPasswordExpired([ev(500, 4433, denied)], 3423, now - 2000), false);
   assert.equal(wasApiPasswordExpired([ev(300_000, 3423, denied)], 3423, now - 2000), false);
   assert.equal(wasApiPasswordExpired([ev(500, 3423, 'User login denied due to bad credentials')], 3423, now - 2000), false);
+});
+
+it('lê só os contadores das interfaces e sempre encerra a sessão', async () => {
+  const calls: string[] = [];
+  let broken = false;
+  const { server, port } = await startMock((req, res) => {
+    calls.push(`${req.method} ${req.url}`);
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/sonicos/auth') return void res.end('{}');
+    if (broken) res.statusCode = 400;
+    res.end(broken ? '{}' : JSON.stringify([{ interface_name: 'X1', rx_bytes: 19692596345216, tx_bytes: 16036033128443 }]));
+  });
+  const params = { host: '127.0.0.1', port, protocol: 'http' as const, username: 'u', password: 'p', ignoreTlsErrors: false };
+  try {
+    const r = await fetchSonicOsInterfaceCounters(params);
+    assert.deepEqual(r.interfaces, [{ name: 'X1', rxBytes: 19692596345216, txBytes: 16036033128443 }]);
+    assert.deepEqual(calls, ['POST /api/sonicos/auth', 'GET /api/sonicos/reporting/interfaces/ipv4/statistics', 'DELETE /api/sonicos/auth']);
+    broken = true;
+    await assert.rejects(fetchSonicOsInterfaceCounters(params), /400/);
+    assert.equal(calls.at(-1), 'DELETE /api/sonicos/auth');
+  } finally {
+    server.close();
+  }
 });

@@ -27,6 +27,7 @@ import type {
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { VENDOR_THEMES } from '../utils/vendorTheme.ts';
 import { AppLogsPanel } from './AppLogsPanel.tsx';
+import { SnmpSettingsCard } from './SnmpSettingsCard.tsx';
 
 interface ConnectLinuxViewProps {
   vendor: FirewallVendor;
@@ -1097,6 +1098,9 @@ export function ConnectLinuxView({
         </form>
 
         <div className="space-y-6">
+          {vendor === 'sonicwall' && activeSite && (
+            <SnmpSettingsCard key={activeSite.id} vendor={vendor} connection={activeSite.connection} onOverviewUpdated={onOverviewUpdated} />
+          )}
           <div className="bg-white border border-[var(--fw-border)] rounded-lg p-6 space-y-4">
             <div className="pb-3 border-b border-[var(--fw-border-soft)] flex items-center justify-between">
               <div>

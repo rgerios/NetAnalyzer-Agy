@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, GitCompareArrows } from 'lucide-react';
 import {
   Area,
@@ -10,7 +10,8 @@ import {
   YAxis,
 } from 'recharts';
 import { AXIS_TICK, ChartTip, ChipLegend, GRAD, SeriesDefs, strokeFor, useIntroAnimation, type TipRow, ANIM_BAR_MS, ANIM_LINE_MS } from './chartKit.tsx';
-import type { AuditOverview, FirewallVendor, MetricSample } from '../types.ts';
+import type { AuditOverview, FirewallVendor, LiveTelemetryStatus, MetricPoint } from '../types.ts';
+import { fillTimeline } from '../utils/metricTimeline.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 
 interface ResourceHistoryCardProps {
@@ -19,27 +20,34 @@ interface ResourceHistoryCardProps {
 }
 
 const RANGES = [
+  { hours: 1, label: '1 h' },
   { hours: 6, label: '6 h' },
   { hours: 24, label: '24 h' },
   { hours: 168, label: '7 d' },
+  { hours: 720, label: '30 d' },
 ];
 
-function formatTick(iso: string, hours: number): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
+function formatTick(ms: number, hours: number): string {
+  const d = new Date(ms);
+  if (hours > 168) return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
   return hours > 24
-    ? d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit' }) + 'h'
+    ? `${d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit' })}h`
     : d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 }
 
-/** Último valor numérico da série, já com a unidade (para o chip da legenda). */
-function lastOf(rows: Array<Record<string, unknown>>, key: string, unit: string): string | undefined {
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    const v = rows[i][key];
-    if (typeof v === 'number' && Number.isFinite(v)) return `${Number.isInteger(v) ? v : v.toFixed(1)}${unit}`;
-  }
-  return undefined;
+/** Marcas do eixo distribuídas pelo período inteiro, em horários redondos. */
+function axisTicks(fromMs: number, toMs: number, hours: number): number[] {
+  const stepMin = hours <= 1 ? 10 : hours <= 6 ? 60 : hours <= 24 ? 240 : hours <= 168 ? 1440 : 5760;
+  const step = stepMin * 60_000;
+  const offset = new Date(toMs).getTimezoneOffset() * 60_000;
+  const ticks: number[] = [];
+  for (let t = Math.ceil((fromMs - offset) / step) * step + offset; t <= toMs; t += step) ticks.push(t);
+  return ticks;
 }
+
+const fmtMbps = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(2)} Gbps` : `${v.toFixed(1)} Mbps`);
+const fmtPct = (v: number) => `${v.toFixed(0)}%`;
+const shown = (v: number | null | undefined, fmt: (n: number) => string) => (v === null || v === undefined ? undefined : fmt(v));
 
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return 'nunca';
@@ -60,47 +68,87 @@ function formatDateTime(iso: string | null | undefined): string {
 export function ResourceHistoryCard({ vendor, overview }: ResourceHistoryCardProps) {
   const intro = useIntroAnimation();
   const [hours, setHours] = useState(24);
-  const [samples, setSamples] = useState<MetricSample[]>([]);
+  const [iface, setIface] = useState('');
+  const [series, setSeries] = useState<{ hours: number; iface: string; bucketSeconds: number; toMs: number; samples: MetricPoint[] } | null>(null);
+  const [live, setLive] = useState<LiveTelemetryStatus | null>(null);
 
   const siteId = overview.activeSite.id;
   const lastSyncAt = overview.appliance.lastSyncAt;
+  const isSonic = vendor === 'sonicwall';
+
+  // Outro firewall tem outras interfaces
+  useEffect(() => {
+    setIface('');
+    setSeries(null);
+    setLive(null);
+  }, [vendor, siteId]);
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
+    const load = async () => {
       try {
-        const res = await fetch(vendorApiUrl(vendor, `/metrics?hours=${hours}`));
-        if (res.ok && !cancelled) {
-          const data = (await res.json()) as { samples: MetricSample[] };
-          setSamples(data.samples || []);
-        }
+        const q = `hours=${hours}${iface ? `&iface=${encodeURIComponent(iface)}` : ''}`;
+        const res = await fetch(vendorApiUrl(vendor, `/metrics?${q}`));
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { bucketSeconds: number; samples: MetricPoint[]; live: LiveTelemetryStatus };
+        if (cancelled) return;
+        setSeries({ hours, iface, bucketSeconds: data.bucketSeconds, toMs: Date.now(), samples: data.samples || [] });
+        setLive(data.live ?? null);
       } catch {
         // mantém o último conjunto exibido
       }
-    })();
+    };
+    void load();
+    const timer = setInterval(() => void load(), 60_000);
     return () => {
       cancelled = true;
+      clearInterval(timer);
     };
-  }, [vendor, siteId, hours, lastSyncAt]);
+  }, [vendor, siteId, hours, iface, lastSyncAt]);
+
+  // Valores do momento, entre uma atualização do gráfico e outra
+  useEffect(() => {
+    if (!isSonic) return undefined;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(vendorApiUrl(vendor, `/metrics/live${iface ? `?iface=${encodeURIComponent(iface)}` : ''}`));
+        if (res.ok && !cancelled) setLive((await res.json()) as LiveTelemetryStatus);
+      } catch {
+        // tenta de novo no próximo ciclo
+      }
+    }, 15_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [vendor, siteId, iface, isSonic]);
 
   const sync = overview.sync;
   const changes = overview.configChanges ?? [];
   const hasConnection = Boolean(overview.activeSite.connection.host);
 
-  // Sem conexão de API e sem histórico não há o que mostrar
-  if (!hasConnection && samples.length === 0 && changes.length === 0) return null;
-
   const autoSyncOn =
     Boolean(sync && sync.autoSyncMinutes > 0) && overview.activeSite.connection.hasSavedPassword;
   const failing = Boolean(sync?.lastError);
 
-  const data = samples.map((s) => ({
-    ts: s.ts,
-    cpu: s.cpuPercent,
-    mem: s.memoryPercent,
-    rx: s.wanRxMbps,
-    tx: s.wanTxMbps,
-  }));
+  const data = useMemo(() => (series ? fillTimeline(series.samples, series.bucketSeconds) : []), [series]);
+  const range = series?.hours ?? hours;
+  const toMs = series?.toMs ?? Date.now();
+  const domain: [number, number] = [toMs - range * 3_600_000, toMs];
+  const ticks = axisTicks(domain[0], domain[1], range);
+  const firstMs = data[0]?.t;
+  const startsLate = firstMs !== undefined && firstMs - domain[0] > Math.max(range * 3_600_000 * 0.1, 15 * 60_000);
+  const hasResources = data.some((d) => d.cpu !== null || d.mem !== null);
+  const hasBand = data.some((d) => d.rx !== null);
+  const bandName = iface || 'WAN';
+  const ifaceNames = (overview.telemetry?.interfaces ?? [])
+    .filter((i) => i.rxBytes > 0 || i.txBytes > 0)
+    .map((i) => ({ name: i.name, zone: i.zone }));
+  const bucketLabel = !series ? '' : series.bucketSeconds < 3600 ? `${series.bucketSeconds / 60} min` : `${series.bucketSeconds / 3600} h`;
+
+  // Sem conexão de API e sem histórico não há o que mostrar
+  if (!hasConnection && data.length === 0 && changes.length === 0) return null;
 
   return (
     <section
@@ -114,7 +162,23 @@ export function ResourceHistoryCard({ vendor, overview }: ResourceHistoryCardPro
             Coleta Contínua — Recursos e Banda WAN
           </h2>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isSonic && ifaceNames.length > 0 && (
+            <select
+              aria-label="Interface do gráfico de banda"
+              value={iface}
+              onChange={(e) => setIface(e.target.value)}
+              className="px-2 py-1 rounded border text-xs bg-white text-[var(--fw-text-body)] border-[var(--fw-border)]"
+            >
+              <option value="">Todas as WAN</option>
+              {ifaceNames.map((i) => (
+                <option key={i.name} value={i.name}>
+                  {i.name}
+                  {i.zone && i.zone !== '-' ? ` (${i.zone})` : ''}
+                </option>
+              ))}
+            </select>
+          )}
           {RANGES.map((r) => (
             <button
               key={r.hours}
@@ -150,47 +214,71 @@ export function ResourceHistoryCard({ vendor, overview }: ResourceHistoryCardPro
         )}
       </p>
 
+      {isSonic && (
+        <p className="text-xs text-[var(--fw-text-muted)]">
+          {live?.source === 'snmp'
+            ? 'Leitura por SNMP a cada 15 s.'
+            : live?.source === 'api'
+              ? 'Banda lida pela API a cada minuto.'
+              : 'Aguardando a primeira leitura contínua.'}
+          {bucketLabel && ` Cada ponto do gráfico é a média de ${bucketLabel}.`}
+          {startsLate && ` Há histórico gravado a partir de ${formatDateTime(new Date(firstMs).toISOString())}.`}
+          {live?.snmpError && <span className="text-red-700 font-medium"> {live.snmpError}</span>}
+        </p>
+      )}
+
       {data.length < 2 ? (
         <p className="text-xs text-[var(--fw-text-muted)] bg-[var(--fw-surface)] border border-[var(--fw-border)] rounded-md px-4 py-3">
-          Ainda não há amostras suficientes neste período. Cada sincronização com a API do
-          firewall registra um ponto de CPU, memória, conexões e banda.
+          Ainda não há amostras suficientes neste período. Cada leitura do firewall registra um
+          ponto de CPU, memória, conexões e banda.
         </p>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
           <div>
-            <ChipLegend items={[{ color: GRAD.p95[0], label: 'CPU', value: lastOf(data, 'cpu', '%') }, { color: GRAD.requests[1], label: 'Memória', value: lastOf(data, 'mem', '%') }]} />
+            <ChipLegend items={[{ color: GRAD.p95[0], label: 'CPU', value: shown(live?.cpuPercent, fmtPct) }, { color: GRAD.requests[1], label: 'Memória', value: shown(live?.memoryPercent, fmtPct) }]} />
+            {!hasResources ? (
+              <p className="text-xs text-[var(--fw-text-muted)] bg-[var(--fw-surface)] border border-[var(--fw-border)] rounded-md px-4 py-3">
+                {isSonic
+                  ? live?.snmpEnabled
+                    ? 'Nenhuma leitura de CPU e memória neste período.'
+                    : 'Este SonicWall não informa CPU e memória pela API. Configure o SNMP em Localidades & Linux para ver esses dados.'
+                  : 'O firewall não informou CPU e memória neste período.'}
+              </p>
+            ) : (
             <div className="h-44">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={data} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
                   <SeriesDefs id="res" series={[{ key: 'requests', fill: true }, { key: 'p95', fill: true }]} />
                   <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
-                  <XAxis dataKey="ts" tickFormatter={(v: string) => formatTick(v, hours)} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={40} />
+                  <XAxis dataKey="t" type="number" scale="time" domain={domain} ticks={ticks} allowDataOverflow tickFormatter={(v: number) => formatTick(v, range)} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={24} />
                   <YAxis domain={[0, 100]} tick={AXIS_TICK} tickLine={false} axisLine={false} unit="%" />
                   <Tooltip cursor={{ stroke: 'var(--fw-border-strong)', strokeDasharray: '3 4' }} content={(p) => (
-                    <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} title={(r) => formatDateTime(String(r.ts))}
+                    <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} title={(r) => formatDateTime(new Date(Number(r.t)).toISOString())}
                       rows={{ cpu: { name: 'CPU', color: GRAD.p95[0], fmt: (v) => `${v.toFixed(0)}%` }, mem: { name: 'Memória', color: GRAD.requests[1], fmt: (v) => `${v.toFixed(0)}%` } }} />
                   )} />
-                  <Area className="glow-amber" type="monotone" dataKey="cpu" name="CPU" stroke={strokeFor('p95-s-res', data.map((d) => d.cpu ?? null), GRAD.p95[0])} fill="url(#p95-f-res)" fillOpacity={0.5} dot={false} strokeWidth={2.25} connectNulls isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
-                  <Area className="glow-blue" type="monotone" dataKey="mem" name="Memória" stroke={strokeFor('requests-s-res', data.map((d) => d.mem ?? null), GRAD.requests[1])} fill="url(#requests-f-res)" dot={false} strokeWidth={2.25} connectNulls isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
+                  <Area className="glow-amber" type="monotone" dataKey="cpu" name="CPU" stroke={strokeFor('p95-s-res', data.map((d) => d.cpu ?? null), GRAD.p95[0])} fill="url(#p95-f-res)" fillOpacity={0.5} dot={false} strokeWidth={2.25} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
+                  <Area className="glow-blue" type="monotone" dataKey="mem" name="Memória" stroke={strokeFor('requests-s-res', data.map((d) => d.mem ?? null), GRAD.requests[1])} fill="url(#requests-f-res)" dot={false} strokeWidth={2.25} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
+            )}
           </div>
           <div>
-            <ChipLegend items={[{ color: GRAD.teal[0], label: 'WAN download', value: lastOf(data, 'rx', ' Mbps') }, { color: GRAD.violet[0], label: 'WAN upload', value: lastOf(data, 'tx', ' Mbps') }]} />
+            <ChipLegend items={[{ color: GRAD.teal[0], label: `${bandName} entrada`, value: shown(live?.rxMbps, fmtMbps) }, { color: GRAD.violet[0], label: `${bandName} saída`, value: shown(live?.txMbps, fmtMbps) }]} />
+            {!hasBand && <p className="text-xs text-[var(--fw-text-muted)]">Sem leitura de banda neste período.</p>}
             <div className="h-44">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={data} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
                   <SeriesDefs id="wan" series={[{ key: 'teal', fill: true }, { key: 'violet', fill: true }]} />
                   <CartesianGrid strokeDasharray="2 6" stroke="var(--fw-border)" vertical={false} />
-                  <XAxis dataKey="ts" tickFormatter={(v: string) => formatTick(v, hours)} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={40} />
+                  <XAxis dataKey="t" type="number" scale="time" domain={domain} ticks={ticks} allowDataOverflow tickFormatter={(v: number) => formatTick(v, range)} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={24} />
                   <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} />
                   <Tooltip cursor={{ stroke: 'var(--fw-border-strong)', strokeDasharray: '3 4' }} content={(p) => (
-                    <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} title={(r) => formatDateTime(String(r.ts))}
-                      rows={{ rx: { name: 'WAN download', color: GRAD.teal[0], fmt: (v) => `${v} Mbps` }, tx: { name: 'WAN upload', color: GRAD.violet[0], fmt: (v) => `${v} Mbps` } }} />
+                    <ChartTip active={p.active} payload={p.payload as unknown as TipRow[]} title={(r) => formatDateTime(new Date(Number(r.t)).toISOString())}
+                      rows={{ rx: { name: `${bandName} entrada`, color: GRAD.teal[0], fmt: fmtMbps }, tx: { name: `${bandName} saída`, color: GRAD.violet[0], fmt: fmtMbps } }} />
                   )} />
-                  <Area className="glow-teal" type="monotone" dataKey="rx" name="WAN download (Mbps)" stroke={strokeFor('teal-s-wan', data.map((d) => d.rx ?? null), GRAD.teal[0])} fill="url(#teal-f-wan)" dot={false} strokeWidth={2.25} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
-                  <Area type="monotone" dataKey="tx" name="WAN upload (Mbps)" stroke={strokeFor('violet-s-wan', data.map((d) => d.tx ?? null), GRAD.violet[0])} fill="url(#violet-f-wan)" dot={false} strokeWidth={2.25} style={{ filter: 'drop-shadow(0 0 5px rgba(167,139,250,0.6))' }} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
+                  <Area className="glow-teal" type="monotone" dataKey="rx" name="Entrada (Mbps)" stroke={strokeFor('teal-s-wan', data.map((d) => d.rx ?? null), GRAD.teal[0])} fill="url(#teal-f-wan)" dot={false} strokeWidth={2.25} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
+                  <Area type="monotone" dataKey="tx" name="Saída (Mbps)" stroke={strokeFor('violet-s-wan', data.map((d) => d.tx ?? null), GRAD.violet[0])} fill="url(#violet-f-wan)" dot={false} strokeWidth={2.25} style={{ filter: 'drop-shadow(0 0 5px rgba(167,139,250,0.6))' }} isAnimationActive={intro} animationDuration={ANIM_LINE_MS} />
                 </AreaChart>
               </ResponsiveContainer>
             </div>

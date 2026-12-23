@@ -28,6 +28,20 @@ export interface FirewallConnectionStored {
   ignoreTlsErrors: boolean;
   /** Ambiente AWS: fontes de log em S3 e credenciais (o secret fica criptografado). */
   aws?: AwsSiteConfigStored;
+  snmp?: SnmpConfigStored;
+}
+
+export interface SnmpConfigStored {
+  enabled: boolean;
+  version: '2c' | '3';
+  port: number;
+  user: string;
+  level: 'authNoPriv' | 'authPriv';
+  authProtocol: 'sha' | 'sha256' | 'md5';
+  privProtocol: 'aes' | 'des';
+  communityEncrypted?: string;
+  authKeyEncrypted?: string;
+  privKeyEncrypted?: string;
 }
 
 export interface AwsSiteConfigStored {

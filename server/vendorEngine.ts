@@ -62,7 +62,9 @@ import { parseAwsObject } from './awsParsers.ts';
 import { createAwsSampleDataset } from './awsSampleData.ts';
 import { createSampleDataset } from './sampleData.ts';
 import { AlertEventBuffer, BOTNET_WINDOW_MS } from './alertBuffer.ts';
-import { fetchSonicOsAudit, wasApiPasswordExpired } from './sonicosClient.ts';
+import { applyLiveReading, bucketMetrics, LiveSiteTelemetry, metricBucketSeconds, sampleFromReading } from './liveTelemetry.ts';
+import { readSonicWallSnmp, type SnmpParams } from './snmpClient.ts';
+import { fetchSonicOsAudit, fetchSonicOsInterfaceCounters, wasApiPasswordExpired } from './sonicosClient.ts';
 import { SyslogUdpReceiver } from './syslogUdp.ts';
 import { registerAiAndLogsRoutes } from './routes/aiAndLogsRoutes.ts';
 import { registerAwsCloudRoutes } from './routes/awsCloudRoutes.ts';
@@ -82,10 +84,12 @@ import type {
   FirewallSiteRecord,
   FirewallSiteSummary,
   FirewallVendor,
+  LiveTelemetryStatus,
   MetricSample,
   NatPolicy,
   NotificationSettings,
   OverviewAlert,
+  SnmpConfigStored,
   SyslogEvent,
   TelemetrySnapshot,
   UdpListenerConfig,
@@ -100,6 +104,7 @@ const DEFAULT_AUTO_SYNC_MINUTES = 5;
 const MAX_PENDING_INSERTS = 200_000;
 const MAX_RESOLVED_ALERTS = 300;
 const MAX_CONFIG_CHANGES = 50;
+/** Sem banco: 7 dias de uma amostra por minuto seria pesado no arquivo; guarda cerca de 1,5 dia. */
 const MAX_LOCAL_METRICS = 2016;
 
 const EMPTY_TELEMETRY: TelemetrySnapshot = {
@@ -705,6 +710,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
             vdom: raw.connection.vdom || (vendor === 'fortigate' ? 'root' : undefined),
             ignoreTlsErrors: raw.connection.ignoreTlsErrors === true,
             aws: isAws ? normalizeAwsConfig(raw.connection.aws) : undefined,
+            snmp: raw.connection.snmp,
           }
         : base.connection,
       appliance: raw.appliance || base.appliance,
@@ -1357,16 +1363,154 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
   // Sincronização com a API do firewall
   // ---------------------------------------------------------------------------
 
-  async function recordMetricSample(site: FirewallSiteRecord): Promise<void> {
+  // --- Leitura contínua: SNMP a cada 15 s; sem SNMP, contadores pela API a cada minuto -------------
+
+  interface LiveState {
+    data: LiveSiteTelemetry;
+    busy: boolean;
+    nextSnmpMs: number;
+    nextApiMs: number;
+    snmpError: string | null;
+    apiError: string | null;
+  }
+  const liveStates = new Map<string, LiveState>();
+
+  function liveOf(site: FirewallSiteRecord): LiveState {
+    let st = liveStates.get(site.id);
+    if (!st) {
+      st = { data: new LiveSiteTelemetry(), busy: false, nextSnmpMs: 0, nextApiMs: 0, snmpError: null, apiError: null };
+      liveStates.set(site.id, st);
+    }
+    return st;
+  }
+
+  function snmpParamsOf(site: FirewallSiteRecord): SnmpParams | null {
+    const c = site.connection.snmp;
+    if (!c || !site.connection.host) return null;
+    return {
+      host: site.connection.host.replace(/^https?:\/\//i, '').replace(/\/+$/, ''),
+      port: c.port,
+      version: c.version,
+      community: authManager.decryptSecret(c.communityEncrypted),
+      user: c.user,
+      level: c.level,
+      authProtocol: c.authProtocol,
+      authKey: authManager.decryptSecret(c.authKeyEncrypted),
+      privProtocol: c.privProtocol,
+      privKey: authManager.decryptSecret(c.privKeyEncrypted),
+    };
+  }
+
+  async function readSnmp(site: FirewallSiteRecord) {
+    const params = snmpParamsOf(site);
+    if (!params) throw new Error('Informe o endereço do firewall antes de configurar o SNMP.');
+    await assertSafeApplianceTarget({ host: params.host, port: params.port, protocol: 'http' });
+    return readSonicWallSnmp(params);
+  }
+
+  async function pollLive(site: FirewallSiteRecord): Promise<void> {
+    const st = liveOf(site);
+    if (st.busy) return;
+    st.busy = true;
+    try {
+      const now = Date.now();
+      const { connection: conn } = site;
+      const useSnmp = conn.snmp?.enabled === true && Boolean(conn.host);
+      if (!useSnmp) st.snmpError = null;
+      if (useSnmp && now >= st.nextSnmpMs) {
+        try {
+          const r = await readSnmp(site);
+          if (liveStates.get(site.id) !== st) return;
+          st.data.push('snmp', r, r.interfaces);
+          if (st.snmpError) appLog.info(vendor, 'snmp', `Leitura SNMP de ${site.name} restabelecida`);
+          st.snmpError = null;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (st.snmpError !== msg) appLog.warn(vendor, 'snmp', `Leitura SNMP de ${site.name} falhou`, msg);
+          st.snmpError = msg;
+          st.nextSnmpMs = now + 60_000;
+        }
+      }
+      // A API só entra quando a última sincronização deu certo: com senha errada, insistir a cada
+      // minuto poderia bloquear o usuário no firewall.
+      const useApi =
+        (!useSnmp || st.snmpError !== null) &&
+        now >= st.nextApiMs &&
+        site.autoSyncMinutes > 0 &&
+        site.appliance.dataSource === 'api' &&
+        site.lastSyncError === null &&
+        Boolean(site.lastSyncAttemptAt && conn.passwordEncrypted) &&
+        !getRuntime(site).syncing;
+      if (useApi) {
+        st.nextApiMs = now + 59_000;
+        try {
+          await assertSafeApplianceTarget({ host: conn.host, port: conn.port, protocol: conn.protocol });
+          const r = await fetchSonicOsInterfaceCounters({
+            host: conn.host,
+            port: conn.port,
+            protocol: conn.protocol,
+            username: conn.username,
+            password: authManager.decryptSecret(conn.passwordEncrypted),
+            ignoreTlsErrors: conn.ignoreTlsErrors,
+          });
+          if (liveStates.get(site.id) !== st) return;
+          const none = { cpuPercent: null, memoryPercent: null, activeConnections: null, maxConnections: null };
+          st.data.push('api', { atMs: r.atMs, ...none }, r.interfaces);
+          st.apiError = null;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (st.apiError !== msg) appLog.warn(vendor, 'sync', `Leitura de banda de ${site.name} pela API falhou`, msg);
+          st.apiError = msg;
+          st.nextApiMs = now + 5 * 60_000;
+        }
+      }
+      const minute = st.data.flush(Date.now());
+      if (minute) {
+        applyLiveReading(site, minute);
+        // A primeira leitura da API só serve de base: não há o que gravar ainda
+        if (minute.rates || minute.cpuPercent !== null) await storeMetric(site, sampleFromReading(site, minute));
+      }
+    } finally {
+      st.busy = false;
+    }
+  }
+
+  function liveStatus(site: FirewallSiteRecord, iface: string | null): LiveTelemetryStatus {
+    const st = liveOf(site);
+    const last = st.data.last && Date.now() - st.data.last.atMs < 3 * 60_000 ? st.data.last : null;
+    const s = last ? sampleFromReading(site, last) : null;
+    const pick = (i: 0 | 1) => (!s ? null : iface ? (s.ifaces ? (s.ifaces[iface]?.[i] ?? 0) : null) : i === 0 ? s.wanRxMbps : s.wanTxMbps);
+    return {
+      source: last?.source ?? null,
+      at: s?.ts ?? null,
+      cpuPercent: s?.cpuPercent ?? null,
+      memoryPercent: s?.memoryPercent ?? null,
+      activeConnections: s?.activeConnections ?? null,
+      rxMbps: pick(0),
+      txMbps: pick(1),
+      snmpEnabled: site.connection.snmp?.enabled === true,
+      snmpError: st.snmpError,
+    };
+  }
+
+  async function recordMetricSample(site: FirewallSiteRecord, hasBaseline: boolean): Promise<void> {
     const wan = (site.telemetry?.interfaces || []).filter((i) => i.role !== 'internal');
+    const rx = Number(wan.reduce((sum, i) => sum + i.rxMbps, 0).toFixed(2));
+    const tx = Number(wan.reduce((sum, i) => sum + i.txMbps, 0).toFixed(2));
+    // Sem leitura anterior recente não há taxa a calcular: grava vazio, não um 0 falso
+    const known = hasBaseline || rx > 0 || tx > 0;
     const sample: MetricSample = {
       ts: new Date().toISOString(),
       cpuPercent: site.appliance.cpuPercent ?? null,
       memoryPercent: site.appliance.memoryPercent ?? null,
       activeConnections: site.appliance.activeConnections ?? null,
-      wanRxMbps: Number(wan.reduce((sum, i) => sum + i.rxMbps, 0).toFixed(2)),
-      wanTxMbps: Number(wan.reduce((sum, i) => sum + i.txMbps, 0).toFixed(2)),
+      wanRxMbps: known ? rx : null,
+      wanTxMbps: known ? tx : null,
     };
+    await storeMetric(site, sample);
+  }
+
+  async function storeMetric(site: FirewallSiteRecord, sample: MetricSample): Promise<void> {
     if (usePg) {
       await pgStore.insertMetric(site.id, sample).catch((err) => {
         console.error(`[${vendor}] Falha ao gravar métrica:`, err instanceof Error ? err.message : err);
@@ -1428,6 +1572,8 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
 
       const previousRules = site.rules;
       const previousNats = site.nats;
+      const sincePrevious = Date.now() - Date.parse(site.appliance.lastSyncAt || '');
+      const hasBaseline = site.telemetry.interfaces.length > 0 && sincePrevious < 30 * 60_000;
       const hadApiBaseline =
         site.appliance.dataSource === 'api' && (previousRules.length > 0 || previousNats.length > 0);
 
@@ -1459,6 +1605,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
           vdom,
           ignoreTlsErrors,
           passwordEncrypted: nextPasswordEncrypted,
+          snmp: site.connection.snmp,
         };
 
         const nowIso = new Date().toISOString();
@@ -1513,6 +1660,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
           authMode: 'basic',
           ignoreTlsErrors,
           passwordEncrypted: nextPasswordEncrypted,
+          snmp: site.connection.snmp,
         };
 
         const nowIso = new Date().toISOString();
@@ -1581,7 +1729,13 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       site.lastSyncError = null;
       site.consecutiveSyncFailures = 0;
       site.updatedAt = new Date().toISOString();
-      await recordMetricSample(site);
+      const live = liveOf(site).data;
+      if (live.minute && live.isFresh(Date.now())) {
+        // A leitura contínua é mais recente e completa que a média entre duas sincronizações
+        applyLiveReading(site, live.minute);
+      } else {
+        await recordMetricSample(site, hasBaseline);
+      }
       evaluateSiteAlerts(site);
       schedulePersist({ policySiteId: site.id });
       appLog.info(
@@ -1717,6 +1871,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
             : undefined,
         ignoreTlsErrors: conn.ignoreTlsErrors === true,
         aws: site.connection.aws,
+        snmp: site.connection.snmp,
       };
       if (rawHost) {
         site.appliance.host = `${rawHost}:${site.connection.port}`;
@@ -1791,6 +1946,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
             : undefined,
         ignoreTlsErrors: conn.ignoreTlsErrors === true,
         aws: site.connection.aws,
+        snmp: site.connection.snmp,
       };
     }
 
@@ -1862,6 +2018,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     delete store.sites[req.params.id];
     runtimes.delete(req.params.id);
     alertBuffers.delete(req.params.id);
+    liveStates.delete(req.params.id);
     overviewRankingsCache.delete(req.params.id);
     policySummaryCache.delete(req.params.id);
     udpBuffer.delete(req.params.id);
@@ -2046,10 +2203,86 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       const site = siteFor(req);
       const hours = Math.min(720, Math.max(1, Number(req.query.hours || 24)));
       const sinceIso = new Date(Date.now() - hours * HOUR_MS).toISOString();
+      const rawIface = typeof req.query.iface === 'string' ? req.query.iface.trim().slice(0, 40) : '';
+      const iface = rawIface || null;
+      const bucketSeconds = metricBucketSeconds(hours);
       const samples = usePg
-        ? await pgStore.loadMetrics(site.id, sinceIso)
-        : (site.metrics || []).filter((m) => m.ts >= sinceIso);
-      res.json({ hours, samples, sync: toSyncStatus(site) });
+        ? await pgStore.loadMetricSeries(site.id, sinceIso, bucketSeconds, iface)
+        : bucketMetrics((site.metrics || []).filter((m) => m.ts >= sinceIso), bucketSeconds, iface);
+      res.json({ hours, bucketSeconds, samples, live: liveStatus(site, iface), sync: toSyncStatus(site) });
+    })
+  );
+
+  router.get('/metrics/live', (req, res) => {
+    const iface = typeof req.query.iface === 'string' ? req.query.iface.trim().slice(0, 40) : '';
+    res.json(liveStatus(siteFor(req), iface || null));
+  });
+
+  // Salva e já testa: a resposta diz o que o firewall devolveu
+  router.put(
+    '/snmp',
+    asyncRoute(async (req, res) => {
+      const site = siteFor(req);
+      if (vendor !== 'sonicwall') {
+        res.status(400).json({ error: 'A leitura por SNMP está disponível para SonicWall.' });
+        return;
+      }
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const prev = site.connection.snmp;
+      const port = Number(b.port ?? 161);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        res.status(400).json({ error: 'Porta SNMP inválida.' });
+        return;
+      }
+      const secret = (v: unknown, saved?: string) =>
+        typeof v === 'string' && v ? authManager.encryptSecret(v) : saved;
+      const next: SnmpConfigStored = {
+        enabled: b.enabled === true,
+        version: b.version === '2c' ? '2c' : '3',
+        port,
+        user: String(b.user ?? prev?.user ?? '').trim(),
+        level: b.level === 'authNoPriv' ? 'authNoPriv' : 'authPriv',
+        authProtocol: b.authProtocol === 'md5' ? 'md5' : b.authProtocol === 'sha256' ? 'sha256' : 'sha',
+        privProtocol: b.privProtocol === 'des' ? 'des' : 'aes',
+        communityEncrypted: secret(b.community, prev?.communityEncrypted),
+        authKeyEncrypted: secret(b.authKey, prev?.authKeyEncrypted),
+        privKeyEncrypted: secret(b.privKey, prev?.privKeyEncrypted),
+      };
+      if (next.enabled) {
+        const missing =
+          next.version === '2c'
+            ? !next.communityEncrypted && 'a community'
+            : (!next.user && 'o usuário') ||
+              (!next.authKeyEncrypted && 'a senha de autenticação') ||
+              (next.level === 'authPriv' && !next.privKeyEncrypted && 'a senha de criptografia');
+        if (missing) {
+          res.status(400).json({ error: `Informe ${missing} do SNMP.` });
+          return;
+        }
+      }
+      site.connection = { ...site.connection, snmp: next };
+      liveStates.delete(site.id);
+      site.updatedAt = new Date().toISOString();
+      schedulePersist();
+      if (!next.enabled) {
+        res.json({ ok: true, test: null, overview: buildOverview(site) });
+        return;
+      }
+      try {
+        const r = await readSnmp(site);
+        res.json({
+          ok: true,
+          test: {
+            cpuPercent: r.cpuPercent,
+            memoryPercent: r.memoryPercent,
+            activeConnections: r.activeConnections,
+            interfaces: r.interfaces.length,
+          },
+          overview: buildOverview(site),
+        });
+      } catch (err) {
+        res.json({ ok: true, testError: err instanceof Error ? err.message : String(err), overview: buildOverview(site) });
+      }
     })
   );
 
@@ -2737,6 +2970,17 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     timers.push(setInterval(flushUdpBuffer, 250));
     timers.push(setInterval(() => void flushPendingInserts(), 1000));
     timers.push(setInterval(() => void evaluateAllSites(), 15_000));
+    if (vendor === 'sonicwall') {
+      timers.push(
+        setInterval(() => {
+          for (const site of Object.values(store.sites)) {
+            void pollLive(site).catch((err) =>
+              console.error(`[${vendor}] Falha na leitura contínua:`, err instanceof Error ? err.message : err)
+            );
+          }
+        }, 15_000)
+      );
+    }
     if (isAws) {
       timers.push(
         setInterval(() => {

@@ -118,6 +118,18 @@ export function toPublicConnection(
     authMode: site.connection.authMode || (vendor === 'fortigate' ? 'token' : 'basic'),
     vdom: site.connection.vdom || (vendor === 'fortigate' ? 'root' : undefined),
     ignoreTlsErrors: site.connection.ignoreTlsErrors,
+    snmp: site.connection.snmp && {
+      enabled: site.connection.snmp.enabled,
+      version: site.connection.snmp.version,
+      port: site.connection.snmp.port,
+      user: site.connection.snmp.user,
+      level: site.connection.snmp.level,
+      authProtocol: site.connection.snmp.authProtocol,
+      privProtocol: site.connection.snmp.privProtocol,
+      hasCommunity: Boolean(site.connection.snmp.communityEncrypted),
+      hasAuthKey: Boolean(site.connection.snmp.authKeyEncrypted),
+      hasPrivKey: Boolean(site.connection.snmp.privKeyEncrypted),
+    },
   };
 }
 

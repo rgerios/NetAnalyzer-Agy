@@ -302,8 +302,49 @@ export interface MetricSample {
   cpuPercent: number | null;
   memoryPercent: number | null;
   activeConnections: number | null;
-  wanRxMbps: number;
-  wanTxMbps: number;
+  /** Nulo quando não havia leitura anterior para calcular a taxa. */
+  wanRxMbps: number | null;
+  wanTxMbps: number | null;
+  /** Mbps [entrada, saída] por interface com tráfego. */
+  ifaces?: Record<string, [number, number]>;
+}
+
+/** Ponto do gráfico de histórico: média (e pico de banda) de um intervalo. */
+export interface MetricPoint {
+  ts: string;
+  cpuPercent: number | null;
+  memoryPercent: number | null;
+  activeConnections: number | null;
+  rxMbps: number | null;
+  txMbps: number | null;
+  rxPeakMbps: number | null;
+  txPeakMbps: number | null;
+}
+
+export interface SnmpConfigPublic {
+  enabled: boolean;
+  version: '2c' | '3';
+  port: number;
+  user: string;
+  level: 'authNoPriv' | 'authPriv';
+  authProtocol: 'sha' | 'sha256' | 'md5';
+  privProtocol: 'aes' | 'des';
+  hasCommunity: boolean;
+  hasAuthKey: boolean;
+  hasPrivKey: boolean;
+}
+
+/** Situação da leitura contínua (SNMP a cada 15 s ou, sem ele, API a cada minuto). */
+export interface LiveTelemetryStatus {
+  source: 'snmp' | 'api' | null;
+  at: string | null;
+  cpuPercent: number | null;
+  memoryPercent: number | null;
+  activeConnections: number | null;
+  rxMbps: number | null;
+  txMbps: number | null;
+  snmpEnabled: boolean;
+  snmpError: string | null;
 }
 
 export interface ConfigChangeEntry {
@@ -333,6 +374,7 @@ export interface FirewallConnectionPublic {
   authMode?: 'basic' | 'token';
   vdom?: string;
   ignoreTlsErrors: boolean;
+  snmp?: SnmpConfigPublic;
 }
 
 export interface FirewallSiteSummary {

@@ -21,6 +21,7 @@ import type {
   AlertRecord,
   ApplianceMetadata,
   DataStore,
+  MetricPoint,
   MetricSample,
   NotificationSettings,
   UdpListenerConfig,
@@ -2149,12 +2150,40 @@ export class PostgresStore {
     );
   }
 
-  async loadMetrics(siteId: string, sinceIso: string): Promise<MetricSample[]> {
-    const res = await this.getPool().query<{ payload_json: MetricSample }>(
-      'SELECT payload_json FROM metrics WHERE site_id = $1 AND ts >= $2 ORDER BY ts ASC LIMIT 5000',
-      [siteId, sinceIso]
+  /**
+   * Histórico já agrupado em intervalos (média e pico). Agrupar no banco mantém o gráfico leve e evita
+   * cortar justamente os pontos mais novos num período longo.
+   */
+  async loadMetricSeries(
+    siteId: string,
+    sinceIso: string,
+    bucketSec: number,
+    iface: string | null
+  ): Promise<MetricPoint[]> {
+    const res = await this.getPool().query<Omit<MetricPoint, 'ts'> & { ts: Date }>(
+      `WITH s AS (
+         SELECT to_timestamp(floor(extract(epoch FROM ts) / $3::int) * $3::int) AS t,
+                (payload_json->>'cpuPercent')::float8 AS cpu,
+                (payload_json->>'memoryPercent')::float8 AS mem,
+                (payload_json->>'activeConnections')::float8 AS conn,
+                CASE WHEN $4::text IS NOT NULL THEN
+                       CASE WHEN payload_json ? 'ifaces' THEN COALESCE((payload_json->'ifaces'->$4::text->>0)::float8, 0) END
+                     WHEN NOT payload_json ? 'ifaces' AND (payload_json->>'wanRxMbps')::float8 = 0
+                          AND (payload_json->>'wanTxMbps')::float8 = 0 THEN NULL
+                     ELSE (payload_json->>'wanRxMbps')::float8 END AS rx,
+                CASE WHEN $4::text IS NOT NULL THEN
+                       CASE WHEN payload_json ? 'ifaces' THEN COALESCE((payload_json->'ifaces'->$4::text->>1)::float8, 0) END
+                     WHEN NOT payload_json ? 'ifaces' AND (payload_json->>'wanRxMbps')::float8 = 0
+                          AND (payload_json->>'wanTxMbps')::float8 = 0 THEN NULL
+                     ELSE (payload_json->>'wanTxMbps')::float8 END AS tx
+           FROM metrics WHERE site_id = $1 AND ts >= $2
+       )
+       SELECT t AS ts, avg(cpu) AS "cpuPercent", avg(mem) AS "memoryPercent", avg(conn) AS "activeConnections",
+              avg(rx) AS "rxMbps", avg(tx) AS "txMbps", max(rx) AS "rxPeakMbps", max(tx) AS "txPeakMbps"
+         FROM s GROUP BY t ORDER BY t`,
+      [siteId, sinceIso, bucketSec, iface]
     );
-    return res.rows.map((r) => r.payload_json);
+    return res.rows.map((r) => ({ ...r, ts: r.ts.toISOString() }));
   }
 
   async deleteMetrics(siteId: string): Promise<void> {
