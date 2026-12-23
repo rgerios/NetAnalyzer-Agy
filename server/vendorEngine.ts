@@ -61,6 +61,7 @@ import { createAwsIngestor } from './awsIngest.ts';
 import { parseAwsObject } from './awsParsers.ts';
 import { createAwsSampleDataset } from './awsSampleData.ts';
 import { createSampleDataset } from './sampleData.ts';
+import { AlertEventBuffer, BOTNET_WINDOW_MS } from './alertBuffer.ts';
 import { fetchSonicOsAudit } from './sonicosClient.ts';
 import { SyslogUdpReceiver } from './syslogUdp.ts';
 import { registerAiAndLogsRoutes } from './routes/aiAndLogsRoutes.ts';
@@ -272,6 +273,43 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       runtimes.set(site.id, rt);
     }
     return rt;
+  }
+
+  const alertBuffers = new Map<string, AlertEventBuffer>();
+  /** Firewalls cuja janela de alertas ainda está sendo lida do banco: avaliar antes fecharia alertas à toa. */
+  const alertSeeding = new Set<string>();
+
+  function getAlertBuffer(site: FirewallSiteRecord): AlertEventBuffer {
+    let buffer = alertBuffers.get(site.id);
+    if (!buffer) {
+      buffer = new AlertEventBuffer();
+      buffer.add(site.syslogs.slice().reverse());
+      alertBuffers.set(site.id, buffer);
+    }
+    return buffer;
+  }
+
+  async function seedAlertBuffer(site: FirewallSiteRecord): Promise<void> {
+    const windowMs = normalizeAlertSettings(site.alertSettings).alertWindowMinutes * 60_000;
+    const buffer = getAlertBuffer(site);
+    try {
+      const stored = await pgStore.loadAlertEvents(
+        site.id,
+        new Date(Date.now() - windowMs).toISOString(),
+        new Date(Date.now() - BOTNET_WINDOW_MS).toISOString()
+      );
+      // Se os logs foram apagados durante a leitura, o buffer já é outro
+      if (alertBuffers.get(site.id) === buffer) buffer.seed(stored);
+    } catch (err) {
+      appLog.warn(
+        vendor,
+        'boot',
+        `Alertas de ${site.name}: histórico recente não pôde ser lido; a janela se completa com os próximos logs`,
+        err instanceof Error ? err.message : String(err)
+      );
+    } finally {
+      alertSeeding.delete(site.id);
+    }
   }
 
   function applyDbStats(rt: SiteRuntime, stats: SyslogStats): void {
@@ -522,6 +560,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
   /** `newEvents` em ordem cronológica (mais antigo primeiro). */
   function appendSyslogsToSite(site: FirewallSiteRecord, newEvents: SyslogEvent[]): number {
     if (newEvents.length === 0) return 0;
+    getAlertBuffer(site).add(newEvents);
 
     let truncated = false;
     if (newEvents.length >= MEMORY_WINDOW) {
@@ -566,6 +605,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
 
   async function clearSyslogs(site: FirewallSiteRecord): Promise<void> {
     site.syslogs = [];
+    alertBuffers.delete(site.id);
     udpBuffer.delete(site.id);
     const queued = pendingInserts.get(site.id);
     if (queued) {
@@ -994,6 +1034,8 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
+    const window = getAlertBuffer(site).read(nowMs, settings.alertWindowMinutes);
+
     const detected = evaluateOverviewAlerts(
       site.telemetry || EMPTY_TELEMETRY,
       site.syslogs,
@@ -1012,6 +1054,9 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         consecutiveSyncFailures: site.consecutiveSyncFailures,
         lastSyncError: site.lastSyncError,
         configChanges: site.configChanges,
+        focusEvents: window.events,
+        focusSinceMs: window.sinceMs,
+        botnetContacts: window.contacts,
       }
     );
 
@@ -1112,6 +1157,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       if (shared) store.notificationSettings = normalizeNotificationSettings(shared);
     }
     for (const site of Object.values(store.sites)) {
+      if (alertSeeding.has(site.id)) continue;
       try {
         evaluateSiteAlerts(site);
       } catch (err) {
@@ -1803,6 +1849,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     }
     delete store.sites[req.params.id];
     runtimes.delete(req.params.id);
+    alertBuffers.delete(req.params.id);
     overviewRankingsCache.delete(req.params.id);
     policySummaryCache.delete(req.params.id);
     udpBuffer.delete(req.params.id);
@@ -2654,6 +2701,14 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     }
     await loadStoreFromStorage();
     lap('Dados carregados do armazenamento');
+    if (usePg) {
+      const sites = Object.values(store.sites);
+      for (const site of sites) alertSeeding.add(site.id);
+      void (async () => {
+        for (const site of sites) await seedAlertBuffer(site);
+        lap('Janela de alertas carregada');
+      })();
+    }
     // Limpeza de retenção e primeira avaliação de alertas rodam em segundo plano: com milhões de
     // syslogs acumulados elas levam minutos e não devem segurar a inicialização da API.
     void (async () => {

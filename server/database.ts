@@ -1550,6 +1550,35 @@ export class PostgresStore {
     }
   }
 
+  /** Eventos que podem gerar alerta (sem o log cru), para completar a janela de alertas na partida. */
+  async loadAlertEvents(siteId: string, sinceIso: string, botnetSinceIso: string, limit = 100_000): Promise<SyslogEvent[]> {
+    const client = await this.getPool().connect();
+    const slim = "payload_json - 'raw' - 'meta' AS ev";
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL statement_timeout = 60000');
+      const recent = await client.query<{ ev: SyslogEvent }>(
+        `SELECT ${slim} FROM syslogs
+          WHERE site_id = $1 AND ingested_at >= $2 AND (action IN ('drop', 'deny', 'reset') OR priority <= 3)
+            AND payload_json->>'message' NOT ILIKE 'web site access denied%'
+          ORDER BY ingested_at DESC LIMIT $3`,
+        [siteId, sinceIso, limit]
+      );
+      const botnet = await client.query<{ ev: SyslogEvent }>(
+        `SELECT ${slim} FROM syslogs WHERE site_id = $1 AND ingested_at >= $2 AND search_text LIKE '%botnet%'`,
+        [siteId, botnetSinceIso]
+      );
+      await client.query('COMMIT');
+      const byId = new Map([...recent.rows, ...botnet.rows].map((r) => [r.ev.id, r.ev]));
+      return [...byId.values()];
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   /** Agregação para o relatório de acessos (delegada para dbAggregations). */
   async aggregateAccess(
     siteId: string,

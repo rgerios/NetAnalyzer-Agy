@@ -166,6 +166,7 @@ describe('AuthManager & AlertsEngine', () => {
         ev('w1', { categoryCode: '512', action: 'deny', srcIp: '13.215.174.247', message: 'WAF BLOCK · regra GeoIPBlockOthers' }),
         ev('w2', { action: 'system', srcIp: '165.154.163.10', message: 'Suspected Botnet initiator blocked: Initiator IP:165.154.163.10' }),
         ev('i', { srcIp: '172.16.200.76', message: 'Suspected Botnet responder blocked: Responder IP:47.237.25.208' }),
+        ...Array.from({ length: 300 }, (_, i) => ev(`web${i}`, { srcIp: '192.168.0.50', dstPort: 1 + i, message: 'Web site access denied' })),
         ev('p', { action: 'allow', srcIp: '45.1.1.1', message: 'IPS Detection Alert: exploit attempt' }),
         ev('a1', { action: 'system', srcIp: '69.171.211.202', message: 'Gateway Anti-Virus Status: PENDING. File forwarding to Sandbox truncated. http://x.com/malware/exploit' }),
         ev('a2', { action: 'system', srcIp: '69.171.211.203', message: 'Gateway Anti-Virus Status: File sent to Sandbox, awaiting receipt confirmation. http://x.com/a' }),
@@ -182,10 +183,11 @@ describe('AuthManager & AlertsEngine', () => {
     const sev = Object.fromEntries(alerts.map((a) => [a.id, a.severity]));
     assert.equal(sev['ips-contained'], 'warning');
     assert.match(alerts.find((a) => a.id === 'ips-contained')!.title, /2 origens externas/);
-    assert.equal(sev['ips-internal-172.16.200.76'], 'critical');
+    assert.equal(sev['botnet-internal'], 'critical');
     assert.equal(sev['ips-45.1.1.1'], 'critical');
     assert.equal(sev['susp-9.9.9.9'], 'warning');
     assert.equal(sev['susp-192.168.0.222'], 'critical');
+    assert.ok(!alerts.some((a) => a.sourceIp === '192.168.0.50'), 'filtro de sites não é varredura');
     assert.equal(sev['av-format-blocked'], 'warning');
     assert.equal(sev['auth-login-failures'], undefined);
     assert.deepEqual(alerts.filter((a) => a.category === 'malware' && a.severity === 'critical').map((a) => a.sourceIp), ['69.171.211.204']);

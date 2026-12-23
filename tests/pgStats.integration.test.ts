@@ -60,6 +60,27 @@ describe('contadores de syslog no PostgreSQL', { skip: !URL }, () => {
     await store.close();
   });
 
+  it('lê do banco só os eventos que geram alerta, com botnet em 24 h', async () => {
+    const mk = (id: string, action: SyslogEvent['action'], ageMs: number, message: string) => ({ ...ev(id, action, 'info', ageMs), message });
+    await store.insertSyslogs(SITE, 'sonicwall', [
+      mk('al-1', 'drop', 60_000, 'Connection denied'),
+      mk('al-2', 'allow', 60_000, 'ok'),
+      mk('al-3', 'drop', 60_000, 'Web site access denied'),
+      mk('al-4', 'drop', 2 * HOUR, 'Connection denied'),
+      mk('al-5', 'system', 20 * HOUR, 'Suspected Botnet responder blocked'),
+      mk('al-6', 'drop', 30 * HOUR, 'Suspected Botnet responder blocked'),
+    ], resolveTime);
+    const rows = await store.loadAlertEvents(SITE, new Date(Date.now() - HOUR).toISOString(), new Date(Date.now() - 24 * HOUR).toISOString());
+    assert.deepEqual(rows.map((r) => r.id).sort(), ['al-1', 'al-5']);
+    assert.equal(rows[0].raw, undefined);
+    await pool.query('DELETE FROM sites WHERE id = $1', [SITE]);
+    await pool.query(
+      `INSERT INTO sites (id, vendor, name, connection_json, appliance_json, telemetry_json, alert_settings_json, created_at, updated_at)
+       VALUES ($1, 'sonicwall', 'Teste', '{}', '{}', '{}', '{}', now(), now())`,
+      [SITE]
+    );
+  });
+
   it('não calcula nada até o backfill, e o backfill reflete a tabela', async () => {
     // linhas "antigas" inseridas direto, como se fossem de antes da funcionalidade
     await pool.query(

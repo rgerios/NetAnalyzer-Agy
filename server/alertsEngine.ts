@@ -84,6 +84,11 @@ export interface AlertContext {
   consecutiveSyncFailures?: number;
   lastSyncError?: string | null;
   configChanges?: ConfigChangeEntry[];
+  /** Eventos relevantes de toda a janela de alertas, do mais recente ao mais antigo (ver alertBuffer.ts). */
+  focusEvents?: SyslogEvent[];
+  focusSinceMs?: number;
+  /** Contatos de máquinas internas com botnet nas últimas 24 h. */
+  botnetContacts?: SyslogEvent[];
 }
 
 const MAX_ALERTS_PER_GROUP = 10;
@@ -163,6 +168,29 @@ function isCriticalSystemEvent(ev: SyslogEvent): boolean {
   return false;
 }
 
+/** Site negado pelo filtro de conteúdo: política de navegação, não varredura. */
+function isWebFilterBlock(ev: SyslogEvent): boolean {
+  return /^web ?site access denied/i.test(ev.message);
+}
+
+/** Máquina da rede tentando falar com endereço marcado como botnet. */
+export function isInternalBotnetContact(ev: SyslogEvent): boolean {
+  return /botnet/i.test(ev.message) && !!ev.srcIp && isPrivateOrLocal(ev.srcIp) && !ev.srcIp.startsWith('0.') && isIpsEvent(ev);
+}
+
+/** O evento pode gerar algum alerta por si ou somado a outros. */
+export function isAlertRelevant(ev: SyslogEvent): boolean {
+  if (isWebFilterBlock(ev)) return false;
+  return (
+    isBlockedEvent(ev) ||
+    isIpsEvent(ev) ||
+    isMalwareEvent(ev) ||
+    isAvFormatBlock(ev) ||
+    isCriticalSystemEvent(ev) ||
+    isAdminLoginFailure(ev)
+  );
+}
+
 function formatTrafficMb(bytes: number): string {
   const mb = bytes / (1024 * 1024);
   return mb >= 100 ? mb.toFixed(0) : mb >= 10 ? mb.toFixed(1) : mb.toFixed(2);
@@ -191,6 +219,19 @@ export function evaluateOverviewAlerts(
     const ms = Date.parse(ev.ingestedAt || '');
     if (!Number.isFinite(ms) || ms >= cutoffMs) syslogs.push(ev);
   }
+
+  // A janela em memória é por quantidade e pode cobrir menos que o período: o texto diz o que foi de fato lido.
+  const spanLabel = (sinceMs: number) => {
+    const min = Math.max(1, Math.round((nowMs - sinceMs) / 60_000));
+    return min >= windowMin - 1 ? windowLabel : `${min} min`;
+  };
+  const oldestInMemory = Date.parse(syslogs[syslogs.length - 1]?.ingestedAt || '');
+  const memoryLabel =
+    syslogs.length < allSyslogs.length || !Number.isFinite(oldestInMemory) ? windowLabel : spanLabel(oldestInMemory);
+  // Eventos que geram alerta: vêm do buffer por tempo quando há um; senão, da própria janela.
+  const focus = ctx.focusEvents ?? syslogs;
+  const focusLabel = ctx.focusSinceMs !== undefined ? spanLabel(ctx.focusSinceMs) : windowLabel;
+  const contacts = ctx.botnetContacts ?? syslogs.filter(isInternalBotnetContact);
 
   // Origens já sinalizadas como varredura não geram um segundo alerta de "bloqueios suspeitos"
   const scanFlaggedIps = new Set<string>();
@@ -379,7 +420,7 @@ export function evaluateOverviewAlerts(
   }
 
   // 2. Syslog volume limits (janela deslizante)
-  if (syslogs.length > 0) {
+  if (syslogs.length > 0 || focus.length > 0) {
     let totalBytes = 0;
     let blockedCount = 0;
     let loginFailures = 0;
@@ -390,14 +431,6 @@ export function evaluateOverviewAlerts(
     for (const ev of syslogs) {
       const isBlocked = ev.action === 'drop' || ev.action === 'deny' || ev.action === 'reset';
       if (isBlocked) blockedCount += 1;
-
-      if (isAdminLoginFailure(ev)) {
-        loginFailures += 1;
-        if (!lastLoginFailure) lastLoginFailure = ev;
-        if (ev.srcIp && ev.srcIp !== '-') {
-          loginFailureSources.set(ev.srcIp, (loginFailureSources.get(ev.srcIp) || 0) + 1);
-        }
-      }
 
       const evBytes = Math.max(0, Number(ev.bytesSent || 0)) + Math.max(0, Number(ev.bytesRcvd || 0));
       totalBytes += evBytes;
@@ -410,6 +443,15 @@ export function evaluateOverviewAlerts(
         ipStats.bytes += evBytes;
         if (ev.timestamp > ipStats.lastSeenAt) ipStats.lastSeenAt = ev.timestamp;
         bytesByIp.set(ev.srcIp, ipStats);
+      }
+    }
+
+    for (const ev of focus) {
+      if (!isAdminLoginFailure(ev)) continue;
+      loginFailures += 1;
+      if (!lastLoginFailure) lastLoginFailure = ev;
+      if (ev.srcIp && ev.srcIp !== '-') {
+        loginFailureSources.set(ev.srcIp, (loginFailureSources.get(ev.srcIp) || 0) + 1);
       }
     }
 
@@ -452,12 +494,12 @@ export function evaluateOverviewAlerts(
         severity: isSevere ? 'critical' : 'warning',
         category: 'traffic-volume',
         title: `Volume de dados em logs ultrapassou ${settings.syslogTrafficMbLimit} MB`,
-        description: `O tráfego contabilizado nos syslogs somou ${formatTrafficMb(totalBytes)} MB nos últimos ${windowLabel} (limite: ${settings.syslogTrafficMbLimit} MB).${topTalkerDesc}`,
+        description: `O tráfego contabilizado nos syslogs somou ${formatTrafficMb(totalBytes)} MB nos últimos ${memoryLabel} (limite: ${settings.syslogTrafficMbLimit} MB).${topTalkerDesc}`,
         metricValue: `${formatTrafficMb(totalBytes)} MB`,
         sourceIp: topTalker?.[0],
         lastSeenAt: topTalker?.[1].lastSeenAt,
         syslogFilterQuery: topTalker?.[0],
-        aiPrompt: `O volume acumulado nos syslogs do ${vendorLabel} atingiu ${formatTrafficMb(totalBytes)} MB em ${windowLabel} (acima de ${settings.syslogTrafficMbLimit} MB).${topTalkerDesc} Avalie se há exfiltração ou tráfego anômalo.`,
+        aiPrompt: `O volume acumulado nos syslogs do ${vendorLabel} atingiu ${formatTrafficMb(totalBytes)} MB em ${memoryLabel} (acima de ${settings.syslogTrafficMbLimit} MB).${topTalkerDesc} Avalie se há exfiltração ou tráfego anômalo.`,
       });
     }
 
@@ -499,7 +541,7 @@ export function evaluateOverviewAlerts(
               : 'warning',
           category: 'anomaly',
           title: `Anomalia: taxa elevada de tráfego bloqueado (${blockedPct.toFixed(1)}%)`,
-          description: `${blockedCount.toLocaleString('pt-BR')} de ${syslogs.length.toLocaleString('pt-BR')} eventos (${blockedPct.toFixed(1)}%) dos últimos ${windowLabel} foram bloqueados/negados no ${vendorLabel}, superando o limiar de ${settings.blockedTrafficRatioLimitPercent}%.`,
+          description: `${blockedCount.toLocaleString('pt-BR')} de ${syslogs.length.toLocaleString('pt-BR')} eventos (${blockedPct.toFixed(1)}%) dos últimos ${memoryLabel} foram bloqueados/negados no ${vendorLabel}, superando o limiar de ${settings.blockedTrafficRatioLimitPercent}%.`,
           metricValue: `${blockedPct.toFixed(1)}% bloqueado`,
           eventCount: blockedCount,
           lastSeenAt: syslogs[0]?.timestamp,
@@ -516,13 +558,13 @@ export function evaluateOverviewAlerts(
         severity: loginFailures >= settings.adminLoginFailureThreshold * 4 ? 'critical' : 'warning',
         category: 'auth',
         title: `${loginFailures} falhas de login no ${vendorLabel}`,
-        description: `${loginFailures} tentativa(s) de autenticação falharam nos últimos ${windowLabel}${topSrc ? `, principal origem ${topSrc[0]} (${topSrc[1]} tentativa(s))` : ''}. Última mensagem: "${lastLoginFailure?.message ?? ''}"`,
+        description: `${loginFailures} tentativa(s) de autenticação falharam nos últimos ${focusLabel}${topSrc ? `, principal origem ${topSrc[0]} (${topSrc[1]} tentativa(s))` : ''}. Última mensagem: "${lastLoginFailure?.message ?? ''}"`,
         metricValue: `${loginFailures} falha(s)`,
         sourceIp: topSrc?.[0],
         eventCount: loginFailures,
         lastSeenAt: lastLoginFailure?.timestamp,
         syslogFilterQuery: topSrc?.[0] || 'login',
-        aiPrompt: `O ${vendorLabel} registrou ${loginFailures} falhas de login em ${windowLabel}${topSrc ? ` (origem principal ${topSrc[0]})` : ''}. É força bruta contra a gerência? O que devo bloquear ou restringir?`,
+        aiPrompt: `O ${vendorLabel} registrou ${loginFailures} falhas de login em ${focusLabel}${topSrc ? ` (origem principal ${topSrc[0]})` : ''}. É força bruta contra a gerência? O que devo bloquear ou restringir?`,
       });
     }
 
@@ -532,9 +574,9 @@ export function evaluateOverviewAlerts(
         { ports: Set<number>; zone: string; count: number; lastSeenAt: string; allBlocked: boolean }
       >();
 
-      for (const ev of syslogs) {
+      for (const ev of focus) {
         if (!ev.srcIp || ev.srcIp === '-' || ev.srcIp === '0.0.0.0') continue;
-        if (ev.dstPort === null) continue;
+        if (ev.dstPort === null || isWebFilterBlock(ev)) continue;
         const isBlockedOrIps =
           ev.action === 'drop' ||
           ev.action === 'deny' ||
@@ -573,7 +615,7 @@ export function evaluateOverviewAlerts(
               : 'warning',
           category: 'anomaly',
           title: `Varredura multi-porta detectada (${ip})`,
-          description: `A origem ${ip} (zona ${info.zone}) tentou alcançar ${info.ports.size} portas distintas bloqueadas (${portsLabel}${sortedPorts.length > 6 ? '...' : ''}) em ${info.count} evento(s) nos últimos ${windowLabel} (critério: ≥ ${settings.portScanUniquePortsThreshold} portas).`,
+          description: `A origem ${ip} (zona ${info.zone}) tentou alcançar ${info.ports.size} portas distintas bloqueadas (${portsLabel}${sortedPorts.length > 6 ? '...' : ''}) em ${info.count} evento(s) nos últimos ${focusLabel} (critério: ≥ ${settings.portScanUniquePortsThreshold} portas).`,
           metricValue: `${info.ports.size} portas únicas`,
           sourceIp: ip,
           eventCount: info.count,
@@ -602,8 +644,8 @@ export function evaluateOverviewAlerts(
       }
     >();
 
-    for (const ev of syslogs) {
-      if (!isIpsEvent(ev)) continue;
+    for (const ev of focus) {
+      if (!isIpsEvent(ev) || isInternalBotnetContact(ev)) continue;
       const ip = ev.srcIp && ev.srcIp !== '-' ? ev.srcIp : 'Desconhecida';
       ipsFlaggedIps.add(ip);
       const entry = ipsGroups.get(ip) || {
@@ -626,6 +668,39 @@ export function evaluateOverviewAlerts(
       ipsGroups.set(ip, entry);
     }
 
+    // Máquina interna procurando endereço de botnet: raro e grave, vale por 24 h num alerta só.
+    const machines = new Map<string, { count: number; targets: Set<string>; lastSeenAt: string }>();
+    for (const ev of contacts) {
+      const m = machines.get(ev.srcIp) ?? { count: 0, targets: new Set<string>(), lastSeenAt: ev.timestamp };
+      m.count += 1;
+      if (ev.dstIp && ev.dstIp !== '-') m.targets.add(ev.dstIp);
+      if (ev.timestamp > m.lastSeenAt) m.lastSeenAt = ev.timestamp;
+      machines.set(ev.srcIp, m);
+    }
+    if (machines.size > 0) {
+      const list = [...machines.entries()].sort((a, b) => b[1].count - a[1].count);
+      const targets = [...new Set(list.flatMap(([, m]) => [...m.targets]))];
+      const total = list.reduce((sum, [, m]) => sum + m.count, 0);
+      const allBlocked = contacts.every(isBlockedEvent);
+      const names = list.slice(0, 10).map(([ip, m]) => `${ip} (${m.count})`).join(', ');
+      alerts.push({
+        id: 'botnet-internal',
+        severity: 'critical',
+        category: 'ips',
+        title:
+          list.length === 1
+            ? `Máquina interna procurou endereço suspeito de botnet: ${list[0][0]}`
+            : `${list.length} máquinas internas procuraram endereços suspeitos de botnet`,
+        description: `${total} tentativa(s) nas últimas 24 h, ${allBlocked ? 'todas bloqueadas' : 'nem todas bloqueadas'}. Máquinas: ${names}${list.length > 10 ? ` e mais ${list.length - 10}` : ''}. Destinos: ${targets.slice(0, 5).join(', ')}${targets.length > 5 ? ` e mais ${targets.length - 5}` : ''}.`,
+        metricValue: `${list.length} máquina(s)`,
+        sourceIp: list[0][0],
+        eventCount: total,
+        lastSeenAt: list.reduce((last, [, m]) => (m.lastSeenAt > last ? m.lastSeenAt : last), ''),
+        syslogFilterQuery: list.length === 1 ? list[0][0] : 'botnet',
+        aiPrompt: `No ${vendorLabel}, estas máquinas internas procuraram endereços marcados como botnet nas últimas 24 h: ${names}. Destinos: ${targets.slice(0, 5).join(', ')}. Parece infecção ou um aplicativo comum marcado por engano? O que verificar primeiro?`,
+      });
+    }
+
     // Ataque de fora que foi barrado é a proteção funcionando: um aviso só, com a contagem.
     const contained = [...ipsGroups.entries()]
       .filter(([ip, info]) => info.allBlocked && isExternalIp(ip))
@@ -638,7 +713,7 @@ export function evaluateOverviewAlerts(
         severity: 'warning',
         category: 'ips',
         title: `Ataques bloqueados de ${origins}`,
-        description: `${events} evento(s) bloqueado(s) nos últimos ${windowLabel}. Principais: ${contained
+        description: `${events} evento(s) bloqueado(s) nos últimos ${focusLabel}. Principais: ${contained
           .slice(0, 5)
           .map(([ip, info]) => `${ip} (${info.count})`)
           .join(', ')}. Exemplo: "${contained[0][1].sampleMsg}"`,
@@ -647,7 +722,7 @@ export function evaluateOverviewAlerts(
         eventCount: events,
         lastSeenAt: contained.reduce((last, [, info]) => (info.lastSeenAt > last ? info.lastSeenAt : last), ''),
         syslogFilterQuery: contained[0][0],
-        aiPrompt: `O ${vendorLabel} bloqueou ${events} evento(s) de ataque de ${origins} em ${windowLabel} (ex.: "${contained[0][1].sampleMsg}"). Há algo a reforçar ou é ruído normal da internet?`,
+        aiPrompt: `O ${vendorLabel} bloqueou ${events} evento(s) de ataque de ${origins} em ${focusLabel} (ex.: "${contained[0][1].sampleMsg}"). Há algo a reforçar ou é ruído normal da internet?`,
       });
     }
 
@@ -681,7 +756,7 @@ export function evaluateOverviewAlerts(
     const criticalGroups = new Map<string, { ev: SyslogEvent; count: number }>();
     const malwareAlerts = new Map<string, OverviewAlert>();
     const formatBlocks: SyslogEvent[] = [];
-    for (const ev of syslogs) {
+    for (const ev of focus) {
       if (isAvFormatBlock(ev)) {
         malwareFlaggedIds.add(ev.id);
         formatBlocks.push(ev);
@@ -754,7 +829,7 @@ export function evaluateOverviewAlerts(
         severity: 'critical',
         category: 'critical-log',
         title: `Falha crítica registrada no ${vendorLabel} (pri=${ev.priority})`,
-        description: `${ev.categoryName}: "${ev.message}" (${ev.srcIp} → ${ev.dstIp})${count > 1 ? ` — ${count} ocorrências nos últimos ${windowLabel}` : ''}`,
+        description: `${ev.categoryName}: "${ev.message}" (${ev.srcIp} → ${ev.dstIp})${count > 1 ? ` — ${count} ocorrências nos últimos ${focusLabel}` : ''}`,
         metricValue: count > 1 ? `${count}x ${ev.severity.toUpperCase()}` : ev.severity.toUpperCase(),
         sourceIp: ev.srcIp !== '-' ? ev.srcIp : undefined,
         eventCount: count,
@@ -776,8 +851,8 @@ export function evaluateOverviewAlerts(
       }
     >();
 
-    for (const ev of syslogs) {
-      if (isIpsEvent(ev) || malwareFlaggedIds.has(ev.id)) continue;
+    for (const ev of focus) {
+      if (isIpsEvent(ev) || isWebFilterBlock(ev) || malwareFlaggedIds.has(ev.id)) continue;
       if (ev.action !== 'drop' && ev.action !== 'deny' && ev.action !== 'reset') continue;
       if (!ev.srcIp || ev.srcIp === '-' || ev.srcIp === '0.0.0.0') continue;
       if (ipsFlaggedIps.has(ev.srcIp) || scanFlaggedIps.has(ev.srcIp)) continue;
@@ -821,7 +896,7 @@ export function evaluateOverviewAlerts(
           severity: isHighRepeat && !isExternalIp(ip) ? 'critical' : 'warning',
           category: 'suspicious-traffic',
           title: `Logs suspeitos e varredura bloqueada de ${ip}`,
-          description: `${info.count} bloqueio(s) nos últimos ${windowLabel} a partir da zona ${info.zone} (${info.sensitiveCount} em portas sensíveis) visando ${portsLabel}.`,
+          description: `${info.count} bloqueio(s) nos últimos ${focusLabel} a partir da zona ${info.zone} (${info.sensitiveCount} em portas sensíveis) visando ${portsLabel}.`,
           metricValue: `${info.count} bloqueio(s)`,
           sourceIp: ip,
           eventCount: info.count,
