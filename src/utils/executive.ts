@@ -52,14 +52,16 @@ type Advice = { title: (n: number) => string; why: string; recommendation: strin
 const many = (one: string, other: string) => (n: number) => `${n.toLocaleString('pt-BR')} ${n === 1 ? one : other}`;
 
 /** O motor de alertas separa o ataque já barrado e a máquina interna suspeita: a mensagem ao gestor é outra. */
-type AlertTopic = AlertCategory | 'ips-contained' | 'ips-internal';
+type AlertTopic = AlertCategory | 'ips-contained' | 'ips-internal' | 'av-format';
 function topicOf(a: { id: string; category: AlertCategory }): AlertTopic {
   if (a.id === 'ips-contained') return 'ips-contained';
+  if (a.id === 'av-format-blocked') return 'av-format';
   if (a.id.startsWith('ips-internal-')) return 'ips-internal';
   return a.category;
 }
 
 const ALERT_ADVICE: Record<AlertTopic, Advice> = {
+  'av-format': { title: () => 'Arquivos barrados sem inspeção', why: 'O antivírus barrou arquivos cujo formato impede a análise; nenhum vírus foi identificado.', recommendation: 'Confirmar com o usuário se o download era esperado.' },
   'ips-internal': { title: many('máquina interna em atividade suspeita', 'máquinas internas em atividade suspeita'), why: 'Um equipamento da rede tentou contato com endereços ligados a ataques e pode estar infectado.', recommendation: 'Isolar e examinar a máquina antes de devolvê-la à rede.' },
   'ips-contained': { title: () => 'Ataques externos bloqueados', why: 'A proteção barrou tentativas vindas da internet no período recente.', recommendation: 'Manter o bloqueio e revisar se os serviços expostos na internet são mesmo necessários.' },
   malware: { title: many('detecção de malware', 'detecções de malware'), why: 'Um arquivo ou acesso malicioso foi identificado na rede.', recommendation: 'Verificar os computadores envolvidos e confirmar que o antivírus deles está atualizado.' },

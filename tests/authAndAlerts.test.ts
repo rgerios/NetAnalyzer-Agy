@@ -169,6 +169,8 @@ describe('AuthManager & AlertsEngine', () => {
         ev('p', { action: 'allow', srcIp: '45.1.1.1', message: 'IPS Detection Alert: exploit attempt' }),
         ev('a1', { action: 'system', srcIp: '69.171.211.202', message: 'Gateway Anti-Virus Status: PENDING. File forwarding to Sandbox truncated. http://x.com/malware/exploit' }),
         ev('a2', { action: 'system', srcIp: '69.171.211.203', message: 'Gateway Anti-Virus Status: File sent to Sandbox, awaiting receipt confirmation. http://x.com/a' }),
+        ev('z', { categoryCode: '2048', srcIp: '199.232.210.172', message: 'Gateway Anti-Virus Alert: Multi-compressed ZIP/GZIP file blocked' }),
+        ...Array.from({ length: 30 }, (_, i) => ev(`pl${i}`, { action: 'deny', message: 'User login denied - not allowed by Policy rule' })),
         ev('a3', { srcIp: '69.171.211.204', message: 'Gateway Anti-Virus Status: BAD. Sandbox verdict received for http://x.com/a' }),
         ...Array.from({ length: 250 }, (_, i) => ev(`e${i}`, { srcIp: '9.9.9.9', message: 'Connection denied' })),
         ...Array.from({ length: 250 }, (_, i) => ev(`n${i}`, { srcIp: '192.168.0.222', message: 'Connection denied' })),
@@ -184,6 +186,8 @@ describe('AuthManager & AlertsEngine', () => {
     assert.equal(sev['ips-45.1.1.1'], 'critical');
     assert.equal(sev['susp-9.9.9.9'], 'warning');
     assert.equal(sev['susp-192.168.0.222'], 'critical');
-    assert.deepEqual(alerts.filter((a) => a.category === 'malware').map((a) => a.sourceIp), ['69.171.211.204']);
+    assert.equal(sev['av-format-blocked'], 'warning');
+    assert.equal(sev['auth-login-failures'], undefined);
+    assert.deepEqual(alerts.filter((a) => a.category === 'malware' && a.severity === 'critical').map((a) => a.sourceIp), ['69.171.211.204']);
   });
 });

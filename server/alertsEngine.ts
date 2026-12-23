@@ -98,8 +98,8 @@ function shortHash(text: string): string {
 }
 
 function isAdminLoginFailure(ev: SyslogEvent): boolean {
-  // Sonda automática de SSO em máquina sem agente: ninguém digitou senha.
-  if (/sso probe failed/i.test(ev.message)) return false;
+  // Sonda automática de SSO ou usuário sem permissão na política: ninguém errou a senha.
+  if (/sso probe failed|not allowed by policy/i.test(ev.message)) return false;
   return /(admin|administrator|management|web|ssh|cli|user)[^|]{0,40}login[^|]{0,30}(fail|denied|reject)|login\s*(failed|failure|denied)|authentication\s*(failed|failure)|incorrect\s*password|bad\s*password/i.test(
     ev.message
   );
@@ -137,6 +137,11 @@ function isIpsEvent(ev: SyslogEvent): boolean {
 function isRoutineBlock(ev: SyslogEvent): boolean {
   if (ev.action !== 'drop' && ev.action !== 'deny' && ev.action !== 'reset') return false;
   return /(initiator|responder) from country blocked|^\s*(tcp|udp|icmp|ip)\b[^:]{0,40}\b(denied|dropped)\b/i.test(ev.message);
+}
+
+/** Arquivo barrado pelo formato (compactado várias vezes, com senha), sem vírus identificado. */
+function isAvFormatBlock(ev: SyslogEvent): boolean {
+  return /(multi-?compressed|password-?protected)\b.{0,40}\bfile\b.{0,20}\bblocked/i.test(ev.message);
 }
 
 function isMalwareEvent(ev: SyslogEvent): boolean {
@@ -675,7 +680,13 @@ export function evaluateOverviewAlerts(
   if (settings.alertOnCriticalLogs) {
     const criticalGroups = new Map<string, { ev: SyslogEvent; count: number }>();
     const malwareAlerts = new Map<string, OverviewAlert>();
+    const formatBlocks: SyslogEvent[] = [];
     for (const ev of syslogs) {
+      if (isAvFormatBlock(ev)) {
+        malwareFlaggedIds.add(ev.id);
+        formatBlocks.push(ev);
+        continue;
+      }
       if (isMalwareEvent(ev)) {
         malwareFlaggedIds.add(ev.id);
         const malwareId = `malware-${ev.srcIp}-${ev.dstIp}-${ev.messageId}`;
@@ -714,6 +725,24 @@ export function evaluateOverviewAlerts(
           criticalGroups.set(groupId, { ev, count: 1 });
         }
       }
+    }
+
+    if (formatBlocks.length > 0) {
+      const latest = formatBlocks.reduce((a, b) => (b.timestamp > a.timestamp ? b : a));
+      const n = formatBlocks.length;
+      alerts.push({
+        id: 'av-format-blocked',
+        severity: 'warning',
+        category: 'malware',
+        title: n === 1 ? 'Antivírus barrou 1 arquivo que não pôde inspecionar' : `Antivírus barrou ${n} arquivos que não pôde inspecionar`,
+        description: `Nenhum vírus foi identificado; o formato impede a análise. Mais recente: ${latest.srcIp} → ${latest.dstIp}. Mensagem: "${latest.message}"`,
+        metricValue: `${n} arquivo(s)`,
+        sourceIp: latest.srcIp !== '-' ? latest.srcIp : undefined,
+        eventCount: n,
+        lastSeenAt: latest.timestamp,
+        syslogFilterQuery: latest.srcIp !== '-' ? latest.srcIp : latest.message.slice(0, 24),
+        aiPrompt: `O antivírus do ${vendorLabel} barrou ${n} arquivo(s) pelo formato ("${latest.message}"), de ${latest.srcIp} para ${latest.dstIp}. É download legítimo ou devo investigar o destino?`,
+      });
     }
 
     const topCritical = [...criticalGroups.entries()]
