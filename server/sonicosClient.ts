@@ -30,6 +30,9 @@ export interface SonicOsConnectParams {
 export interface SonicOsAuditResult {
   rules: FirewallRule[];
   nats: NatPolicy[];
+  /** Falso quando o firewall não entregou a lista: quem chama deve manter a anterior, não apagá-la. */
+  rulesOk: boolean;
+  natsOk: boolean;
   model: string;
   firmware: string;
   serialNumber: string;
@@ -346,6 +349,21 @@ export async function fetchSonicOsAudit(params: SonicOsConnectParams): Promise<S
         natsRes = altNats;
         rawNatsList = altList;
       }
+    }
+
+    // Todo SonicWall tem regras padrão: lista vazia é falha de leitura, não configuração vazia.
+    const rulesOk = rulesRes.status < 400 && rawRulesList.length > 0;
+    const natsOk = natsRes.status < 400 && rawNatsList.length > 0;
+    if (!rulesOk && !natsOk) {
+      const info = asRecord(asRecord(rulesRes.data).status).info;
+      const first = asRecord(Array.isArray(info) ? info[0] : {});
+      const reason = [pickString(first, ['code']), pickString(first, ['message'])].filter(Boolean).join(': ');
+      const hint = /E_DISABLED|service disabled/i.test(reason)
+        ? ' Habilite a SonicOS API na administração do firewall.'
+        : '';
+      throw new Error(
+        `O firewall aceitou o login, mas não entregou regras nem NATs (HTTP ${rulesRes.status}${reason ? `, ${reason}` : ''}).${hint} A última configuração lida foi mantida.`
+      );
     }
 
     if (ifaceStatsRes.status >= 400 || extractArray(ifaceStatsRes.data, ['interfaces', 'interface', 'interface_statistics']).length === 0) {
@@ -807,6 +825,8 @@ export async function fetchSonicOsAudit(params: SonicOsConnectParams): Promise<S
     return {
       rules,
       nats,
+      rulesOk,
+      natsOk,
       model,
       firmware,
       serialNumber,

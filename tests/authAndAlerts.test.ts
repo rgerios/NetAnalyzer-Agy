@@ -116,4 +116,38 @@ describe('AuthManager & AlertsEngine', () => {
 
     assert.ok(alerts.some((a) => a.category === 'anomaly' && a.sourceIp === '198.51.100.77'));
   });
+
+  it('não trata arquivo limpo, bloqueio por país ou sonda de SSO como incidente; malware real continua crítico', () => {
+    const now = new Date().toISOString();
+    const ev = (id: string, patch: Partial<SyslogEvent>) =>
+      ({
+        id, timestamp: now, ingestedAt: now, firewallHost: 'fw', serialNumber: 'S', priority: 1, severity: 'alert',
+        categoryCode: '0', categoryName: 'Sistema', messageId: '1', action: 'drop', srcIp: '198.51.100.1', srcPort: 1,
+        srcZone: 'WAN', dstIp: '10.0.0.5', dstPort: 443, dstZone: 'LAN', protocol: 'tcp', bytesSent: 0, bytesRcvd: 0,
+        message: '', raw: '', ...patch,
+      }) as SyslogEvent;
+    const run = (events: SyslogEvent[]) =>
+      evaluateOverviewAlerts({ interfaces: [], vpns: [], licenses: [] }, events, DEFAULT_ALERT_SETTINGS, 'sonicwall', { nowMs: Date.parse(now) });
+
+    const noise = run([
+      ev('a', { priority: 5, action: 'allow', message: 'Gateway Anti-Virus Status: GOOD. File forwarding to Sandbox truncated. http://x/y' }),
+      ev('b', { message: 'Initiator from country blocked: Initiator IP:198.51.100.1 Country Name:China' }),
+      ev('c', { categoryCode: '2048', message: 'TCP connection from LAN denied' }),
+      ev('d', { categoryCode: '64', message: 'TCP packet dropped' }),
+      ...Array.from({ length: 30 }, (_, i) => ev(`s${i}`, { priority: 4, action: 'deny', message: 'User login denied - SSO probe failed' })),
+    ]);
+    assert.deepEqual(noise.filter((a) => ['malware', 'critical-log', 'auth'].includes(a.category)), []);
+
+    const real = run([
+      ev('m1', { categoryCode: '2048', message: 'Gateway Anti-Virus Alert: Eicar.A (Trojan) blocked' }),
+      ev('m2', { categoryCode: '2048', message: 'Gateway Anti-Virus Alert: Eicar.A (Trojan) blocked' }),
+      ev('h', { action: 'system', messageId: '2', message: 'HA failover: primary is down' }),
+      ...Array.from({ length: 6 }, (_, i) => ev(`l${i}`, { priority: 4, action: 'deny', message: 'User login denied due to bad credentials' })),
+    ]);
+    const malware = real.filter((a) => a.category === 'malware');
+    assert.equal(malware.length, 1);
+    assert.equal(malware[0].eventCount, 2);
+    assert.ok(real.some((a) => a.category === 'critical-log'));
+    assert.ok(real.some((a) => a.category === 'auth'));
+  });
 });

@@ -84,4 +84,24 @@ describe('fetchSonicOsAudit resiliência', () => {
       server.close();
     }
   });
+
+  it('API desabilitada (403 em tudo) vira erro em vez de configuração vazia', async () => {
+    const { server, port } = await startMock((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url?.startsWith('/api/sonicos/auth')) {
+        res.end('{}');
+        return;
+      }
+      res.statusCode = 403;
+      res.end(JSON.stringify({ status: { success: false, info: [{ level: 'error', code: 'E_DISABLED', message: 'Service disabled.' }] } }));
+    });
+    try {
+      await assert.rejects(
+        fetchSonicOsAudit({ host: '127.0.0.1', port, protocol: 'http', username: 'u', password: 'p', ignoreTlsErrors: false } as never),
+        /E_DISABLED.*Habilite a SonicOS API/
+      );
+    } finally {
+      server.close();
+    }
+  });
 });

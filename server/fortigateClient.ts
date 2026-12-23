@@ -27,6 +27,8 @@ export interface FortiOsConnectParams {
 
 export interface FortiOsAuditResult {
   rules: FirewallRule[];
+  /** Falso quando a leitura das políticas falhou: quem chama deve manter a lista anterior. */
+  rulesOk: boolean;
   nats: NatPolicy[];
   model: string;
   firmware: string;
@@ -485,6 +487,7 @@ export async function fetchFortiOsAudit(
 
   return {
     rules,
+    rulesOk: cmdbPolicyRes.status === 'fulfilled' && cmdbPolicyRes.value.status < 400,
     nats,
     model,
     firmware,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { mergeTvBlocks, nextTvVendor, trafficExposure } from '../src/utils/behaviorSignals.ts';
+import { groupTvBlocks, mergeTvBlocks, nextTvVendor, trafficExposure } from '../src/utils/behaviorSignals.ts';
 import type { BehaviorFlow, FirewallVendor } from '../shared/types.ts';
 
 const flow = (at: string, patch: Partial<BehaviorFlow> = {}): BehaviorFlow => ({ at, country: 'US', blocked: true, threat: false, ...patch });
@@ -38,4 +38,14 @@ it('exposição do tráfego não expõe nota numérica concorrente', () => {
   const e = trafficExposure(null);
   assert.equal(e.level, 'Sem dados');
   assert.equal('score' in e, false);
+});
+
+it('une bloqueios seguidos do mesmo país sem perder a ordem', () => {
+  const b = mergeTvBlocks([], [
+    flow('2026-12-23T10:00:04Z'),
+    flow('2026-12-23T10:00:03Z', { threat: true }),
+    flow('2026-12-23T10:00:02Z', { country: 'BR' }),
+    flow('2026-12-23T10:00:01Z'),
+  ]);
+  assert.deepEqual(groupTvBlocks(b).map((x) => [x.country, x.count, x.threat]), [['US', 2, true], ['BR', 1, false], ['US', 1, false]]);
 });

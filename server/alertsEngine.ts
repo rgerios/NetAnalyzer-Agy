@@ -96,6 +96,8 @@ function shortHash(text: string): string {
 }
 
 function isAdminLoginFailure(ev: SyslogEvent): boolean {
+  // Sonda automática de SSO em máquina sem agente: ninguém digitou senha.
+  if (/sso probe failed/i.test(ev.message)) return false;
   return /(admin|administrator|management|web|ssh|cli|user)[^|]{0,40}login[^|]{0,30}(fail|denied|reject)|login\s*(failed|failure|denied)|authentication\s*(failed|failure)|incorrect\s*password|bad\s*password/i.test(
     ev.message
   );
@@ -108,7 +110,15 @@ function isIpsEvent(ev: SyslogEvent): boolean {
   );
 }
 
+/** Bloqueio de rotina por política: o SonicWall manda com pri=1, mas é a proteção funcionando. */
+function isRoutineBlock(ev: SyslogEvent): boolean {
+  if (ev.action !== 'drop' && ev.action !== 'deny' && ev.action !== 'reset') return false;
+  return /(initiator|responder) from country blocked|^\s*(tcp|udp|icmp|ip)\b[^:]{0,40}\b(denied|dropped)\b/i.test(ev.message);
+}
+
 function isMalwareEvent(ev: SyslogEvent): boolean {
+  // "Gateway Anti-Virus Status: GOOD" é o antivírus dizendo que o arquivo está limpo.
+  if (/anti-?virus status:\s*good/i.test(ev.message) || isRoutineBlock(ev)) return false;
   if (ev.categoryCode === '2048') return true;
   return /anti-?virus|trojan|malware|ransomware|capture\s*atp|spyware|worm|backdoor|virus/i.test(
     ev.message
@@ -116,6 +126,7 @@ function isMalwareEvent(ev: SyslogEvent): boolean {
 }
 
 function isCriticalSystemEvent(ev: SyslogEvent): boolean {
+  if (isRoutineBlock(ev)) return false;
   if (ev.priority <= 2) return true;
   if (ev.priority <= 3) {
     return /failover|ha\s*fail|link\s*down|tunnel\s*down|panic|critical|auth.*fail|login.*fail|certificate/i.test(
@@ -606,12 +617,20 @@ export function evaluateOverviewAlerts(
   // 5. Gateway AV / Malware & Critical system logs
   if (settings.alertOnCriticalLogs) {
     const criticalGroups = new Map<string, { ev: SyslogEvent; count: number }>();
+    const malwareAlerts = new Map<string, OverviewAlert>();
     for (const ev of syslogs) {
       if (isMalwareEvent(ev)) {
         malwareFlaggedIds.add(ev.id);
+        const malwareId = `malware-${ev.srcIp}-${ev.dstIp}-${ev.messageId}`;
+        const repeated = malwareAlerts.get(malwareId);
+        if (repeated) {
+          repeated.eventCount = (repeated.eventCount ?? 1) + 1;
+          if (ev.timestamp > (repeated.lastSeenAt ?? '')) repeated.lastSeenAt = ev.timestamp;
+          continue;
+        }
         const target = ev.dstIp !== '-' ? ` → destino ${ev.dstIp}` : '';
-        alerts.push({
-          id: `malware-${ev.srcIp}-${ev.dstIp}-${ev.messageId}`,
+        const malwareAlert: OverviewAlert = {
+          id: malwareId,
           severity: 'critical',
           category: 'malware',
           title: `Ameaça Malware / Antivírus detectada (${ev.srcIp})`,
@@ -622,7 +641,9 @@ export function evaluateOverviewAlerts(
           lastSeenAt: ev.timestamp,
           syslogFilterQuery: ev.srcIp !== '-' ? ev.srcIp : ev.message.slice(0, 24),
           aiPrompt: `Explique o alerta de malware/antivírus do ${vendorLabel}: "${ev.message}" com origem ${ev.srcIp} e destino ${ev.dstIp}. O tráfego foi contido ou exige varredura no host?`,
-        });
+        };
+        malwareAlerts.set(malwareId, malwareAlert);
+        alerts.push(malwareAlert);
         continue;
       }
 

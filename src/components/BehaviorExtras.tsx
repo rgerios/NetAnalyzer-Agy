@@ -6,7 +6,7 @@ import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { formatBytes } from '../../shared/destinations.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
 import { GRADE_LABEL, POSTURE_COLOR, type PostureResult } from '../utils/posture.ts';
-import { mergeTvBlocks, nextTvVendor, trafficExposure, type TvBlock } from '../utils/behaviorSignals.ts';
+import { groupTvBlocks, mergeTvBlocks, nextTvVendor, trafficExposure, type TvBlock } from '../utils/behaviorSignals.ts';
 import { VENDOR_THEMES } from '../utils/vendorTheme.ts';
 
 const fmt = (n: number) => n.toLocaleString('pt-BR');
@@ -669,13 +669,14 @@ export function BehaviorTv({
               <p className="mt-2 text-sm text-slate-400">Nenhum bloqueio nos eventos mais recentes.</p>
             ) : (
               <ul className="mt-2 space-y-1.5 text-base">
-                {blocks.map((b) => (
+                {groupTvBlocks(blocks).map((b) => (
                   <li key={b.key} className="brain-pop flex items-center gap-3">
                     <span className="tabular-nums text-slate-400">{new Date(b.at).toLocaleTimeString('pt-BR')}</span>
                     <span className="min-w-0 flex-1 truncate">
                       <span className="mr-2">{flagEmoji(b.country)}</span>
                       {countryName(b.country)}
                     </span>
+                    {b.count > 1 && <span className="tabular-nums text-sm text-amber-300">{b.count}×</span>}
                     {b.threat && <span className="text-xs font-semibold text-red-300">ameaça</span>}
                   </li>
                 ))}

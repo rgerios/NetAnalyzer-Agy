@@ -43,7 +43,7 @@ export function nextTvVendor(vendors: FirewallVendor[], skip: FirewallVendor[], 
 export type TvBlock = { key: string; at: string; country: string; threat: boolean };
 
 /** Junta os bloqueios novos aos já mostrados. Os "do período" ficam de fora: o horário deles é só da animação. */
-export function mergeTvBlocks(previous: TvBlock[], flows: BehaviorFlow[], limit = 12): TvBlock[] {
+export function mergeTvBlocks(previous: TvBlock[], flows: BehaviorFlow[], limit = 60): TvBlock[] {
   const byKey = new Map(previous.map((b) => [b.key, b]));
   for (const f of flows) {
     if (!f.blocked || f.fromPeriod) continue;
@@ -51,4 +51,20 @@ export function mergeTvBlocks(previous: TvBlock[], flows: BehaviorFlow[], limit 
     byKey.set(key, { key, at: f.at, country: f.country, threat: f.threat });
   }
   return [...byKey.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, limit);
+}
+
+/** Une bloqueios seguidos do mesmo país numa linha só (o mais recente vem primeiro). */
+export function groupTvBlocks(blocks: TvBlock[], limit = 12): Array<TvBlock & { count: number }> {
+  const out: Array<TvBlock & { count: number }> = [];
+  for (const b of blocks) {
+    const last = out[out.length - 1];
+    if (last && last.country === b.country) {
+      last.count += 1;
+      last.threat = last.threat || b.threat;
+    } else {
+      if (out.length >= limit) break;
+      out.push({ ...b, count: 1 });
+    }
+  }
+  return out;
 }

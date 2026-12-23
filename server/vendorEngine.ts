@@ -1416,7 +1416,10 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         };
 
         const nowIso = new Date().toISOString();
-        nextRules = audit.rules;
+        nextRules = audit.rulesOk ? audit.rules : previousRules;
+        if (!audit.rulesOk) {
+          appLog.warn(vendor, 'sync', `${site.name}: o firewall não entregou as políticas; mantida a última lista lida`);
+        }
         nextNats = audit.nats;
         site.telemetry = deriveInterfaceThroughput(
           site.telemetry,
@@ -1467,8 +1470,15 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         };
 
         const nowIso = new Date().toISOString();
-        nextRules = audit.rules;
-        nextNats = audit.nats;
+        nextRules = audit.rulesOk ? audit.rules : previousRules;
+        nextNats = audit.natsOk ? audit.nats : previousNats;
+        if (!audit.rulesOk || !audit.natsOk) {
+          appLog.warn(
+            vendor,
+            'sync',
+            `${site.name}: o firewall não entregou ${audit.rulesOk ? 'os NATs' : 'as regras'}; mantida a última lista lida`
+          );
+        }
         site.telemetry = deriveInterfaceThroughput(
           site.telemetry,
           site.appliance.lastSyncAt,

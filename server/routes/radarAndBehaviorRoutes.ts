@@ -313,8 +313,13 @@ export function registerRadarAndBehaviorRoutes(opts: RadarAndBehaviorRoutesOptio
       const site = siteFor(req);
       const minutes = radarMinutes(req);
       const tz = Math.max(-840, Math.min(840, Math.round(Number(req.query.tz) || 0)));
+      // De 24 h em diante começa na próxima hora cheia: senão a hora atual somaria a mesma hora de ontem.
+      const HOUR_MS = 3_600_000;
+      const startMs = Date.now() - minutes * 60 * 1000;
       const sinceIso =
-        minutes > 0 ? new Date(Date.now() - minutes * 60 * 1000).toISOString() : undefined;
+        minutes > 0
+          ? new Date(minutes >= 1440 ? Math.ceil(startMs / HOUR_MS) * HOUR_MS : startMs).toISOString()
+          : undefined;
       const oldestInMemory =
         site.syslogs.length > 0 ? site.syslogs[site.syslogs.length - 1]?.ingestedAt : null;
       const needDb =
