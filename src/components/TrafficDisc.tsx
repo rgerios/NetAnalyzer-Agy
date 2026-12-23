@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { BehaviorReport } from '../types.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
 import { formatBytes } from '../../shared/destinations.ts';
-import { riskScore } from './BehaviorExtras.tsx';
+import { trafficExposure } from '../utils/behaviorSignals.ts';
 
 type SectorId = 'countries' | 'ports' | 'ips';
 
@@ -65,7 +65,7 @@ interface TrafficDiscProps {
  */
 export function TrafficDisc({ report, selectedCountry, selectedPort, onSelectCountry, onSelectPort, onInvestigate }: TrafficDiscProps) {
   const [hover, setHover] = useState<DiscItem | null>(null);
-  const risk = riskScore(report);
+  const risk = trafficExposure(report);
 
   const items = useMemo(() => {
     const out: Record<SectorId, DiscItem[]> = { countries: [], ports: [], ips: [] };
@@ -223,13 +223,13 @@ export function TrafficDisc({ report, selectedCountry, selectedPort, onSelectCou
           );
         })}
 
-        {/* centro: score de risco */}
+        {/* centro: exposição do tráfego */}
         <circle cx={CX} cy={CY} r={R_IN - 38} fill="var(--fw-surface)" stroke={risk.color} strokeWidth="3" style={{ filter: `drop-shadow(0 0 8px ${risk.color})` }} />
-        <text x={CX} y={CY - 4} textAnchor="middle" dominantBaseline="central" fontSize="30" fontWeight={700} fill="var(--fw-heading)">
-          {risk.score}
+        <text x={CX} y={CY - 4} textAnchor="middle" dominantBaseline="central" fontSize={risk.level.length > 7 ? 15 : 20} fontWeight={700} fill="var(--fw-heading)">
+          {risk.level}
         </text>
         <text x={CX} y={CY + 20} textAnchor="middle" fontSize="8" letterSpacing="1.5" fontWeight={700} fill={risk.color}>
-          {risk.level.toUpperCase()}
+          EXPOSIÇÃO
         </text>
       </svg>
 

@@ -44,6 +44,14 @@ export const GRADE_LABEL: Record<PostureGrade, string> = {
   unknown: 'Sem dados',
 };
 
+/** Cores da nota sobre os cartões (legíveis no claro e no escuro). */
+export const POSTURE_COLOR: Record<PostureGrade, string> = {
+  good: '#34d399',
+  attention: '#fbbf24',
+  critical: '#f43f5e',
+  unknown: '#64748b',
+};
+
 const capped = (value: number, cap: number) => Math.min(value, cap);
 
 function plural(n: number, one: string, many: string): string {

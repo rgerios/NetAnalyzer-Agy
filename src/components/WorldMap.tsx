@@ -26,6 +26,8 @@ interface WorldMapProps {
   totalConnections?: number;
   /** Realça só os países com IPs em listas de ameaça. */
   threatLayer?: boolean;
+  /** Ocupa toda a altura do contêiner (Modo TV). */
+  fill?: boolean;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -83,7 +85,7 @@ interface Live {
   done: boolean;
 }
 
-export function WorldMap({ countries, originCode, mode, selected, onSelect, batch, replayMs, trend, totalConnections = 0, threatLayer = false }: WorldMapProps) {
+export function WorldMap({ countries, originCode, mode, selected, onSelect, batch, replayMs, trend, totalConnections = 0, threatLayer = false, fill = false }: WorldMapProps) {
   const geo = useMemo(() => getWorldGeo(), []);
   const [hover, setHover] = useState<{ code: string; x: number; y: number } | null>(null);
   const still = useMemo(() => reducedMotion(), []);
@@ -274,8 +276,8 @@ export function WorldMap({ countries, originCode, mode, selected, onSelect, batc
   const hovered = hover ? byCode.get(hover.code) : null;
 
   return (
-    <div className="relative overflow-hidden rounded-md border border-white/5" style={{ background: 'radial-gradient(120% 90% at 50% 40%, #0f1d33 0%, #091322 70%, #060d18 100%)' }}>
-      <svg viewBox={`0 0 ${MAP_W} ${MAP_H}`} className="w-full h-auto block" role="img" aria-label="Mapa mundi de tráfego por país">
+    <div className={`relative overflow-hidden rounded-md border border-white/5 ${fill ? 'h-full' : ''}`} style={{ background: 'radial-gradient(120% 90% at 50% 40%, #0f1d33 0%, #091322 70%, #060d18 100%)' }}>
+      <svg viewBox={`0 0 ${MAP_W} ${MAP_H}`} className={`w-full block ${fill ? 'h-full' : 'h-auto'}`} role="img" aria-label="Mapa mundi de tráfego por país">
         <defs>
           <radialGradient id="bhv-ocean" cx="50%" cy="45%" r="70%">
             <stop offset="0%" stopColor="rgba(34,211,238,0.10)" />

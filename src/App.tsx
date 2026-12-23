@@ -7,6 +7,7 @@ import { NotificationToastStack } from './components/NotificationToastStack.tsx'
 import { Sidebar } from './components/Sidebar.tsx';
 import { TopBar } from './components/TopBar.tsx';
 import type { ActiveSection, AuditOverview, AuthStatus, FirewallVendor } from './types.ts';
+import { VENDOR_THEMES } from './utils/vendorTheme.ts';
 import { setSelectedSiteId, vendorApiUrl } from './utils/vendorApi.ts';
 
 const AccountPasswordModal = lazy(() =>
@@ -76,6 +77,7 @@ function ViewFallback() {
   );
 }
 
+const ALL_VENDORS: FirewallVendor[] = ['sonicwall', 'fortigate', 'aws'];
 const VENDOR_STORAGE_KEY = 'fwaudit:active-vendor';
 const COLOR_MODE_STORAGE_KEY = 'fwaudit:color-mode';
 const TOAST_POPUPS_STORAGE_KEY = 'fwaudit:toast-popups';
@@ -403,11 +405,9 @@ function AppShell() {
           activeSiteName={overview?.activeSite?.name}
           overview={overview}
           readOnly={auth.role === 'viewer'}
-          onLoadSample={() => void handleLoadSample()}
           onGoToConnect={() => setActiveSection('connect')}
           onOpenAlertConfig={handleOpenAlertConfig}
           onInvestigateSyslog={handleInvestigateSyslog}
-          loadingSample={loadingSample}
           onOpenPalette={() => setPaletteOpen(true)}
           onToggleMenu={() => setMenuOpen((open) => !open)}
           menuOpen={menuOpen}
@@ -485,6 +485,9 @@ function AppShell() {
               {activeSection === 'behavior' && (
                 <BehaviorView
                   vendor={activeVendor}
+                  overview={overview}
+                  vendors={auth.role === 'viewer' ? auth.vendors : ALL_VENDORS}
+                  onSelectVendor={handleSelectVendor}
                   refreshToken={refreshToken}
                   onInvestigate={handleInvestigateSyslog}
                   onWhois={handleWhois}
@@ -556,6 +559,15 @@ function AppShell() {
                   onDataChanged={handleDataChanged}
                   onOverviewUpdated={applyOverview}
                 />
+              )}
+
+              {activeSection === 'connect' && auth.role !== 'viewer' && (
+                <p className="mt-6 text-right text-xs text-[var(--fw-text-muted)]">
+                  Sem equipamento para testar?{' '}
+                  <button type="button" onClick={() => void handleLoadSample()} disabled={loadingSample} className="font-medium text-[var(--fw-accent)] hover:underline disabled:opacity-50">
+                    {loadingSample ? 'Carregando…' : VENDOR_THEMES[activeVendor].sampleButtonLabel}
+                  </button>
+                </p>
               )}
             </Suspense>
           </ErrorBoundary>

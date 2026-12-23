@@ -1,7 +1,8 @@
 import { Search, X } from 'lucide-react';
 import type { BehaviorReport } from '../../shared/behavior.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
-import { riskScore } from './BehaviorExtras.tsx';
+import { trafficExposure } from '../utils/behaviorSignals.ts';
+import type { PostureResult } from '../utils/posture.ts';
 
 export type BehaviorKpi = 'risk' | 'connections' | 'countries' | 'blocked' | 'threat';
 
@@ -37,6 +38,7 @@ function IpButton({ ip, onInvestigate }: { ip: string; onInvestigate: (q: string
 export function BehaviorKpiPanel({
   kpi,
   report,
+  posture,
   isAws,
   onClose,
   onInvestigate,
@@ -44,6 +46,7 @@ export function BehaviorKpiPanel({
 }: {
   kpi: BehaviorKpi;
   report: BehaviorReport;
+  posture: PostureResult;
   isAws: boolean;
   onClose: () => void;
   onInvestigate: (query: string) => void;
@@ -52,7 +55,7 @@ export function BehaviorKpiPanel({
   const t = report.totals;
   const unit = isAws ? 'requisições' : 'conexões';
   const title: Record<BehaviorKpi, string> = {
-    risk: 'Como o nível de risco foi calculado',
+    risk: 'Como a nota de segurança foi calculada',
     connections: isAws ? 'Quem mais acessa (IPs públicos)' : 'IPs públicos mais contatados',
     countries: 'Países',
     blocked: 'O que foi bloqueado',
@@ -96,8 +99,29 @@ export function BehaviorKpiPanel({
 
   let body: React.ReactNode;
   if (kpi === 'risk') {
-    const r = riskScore(report);
-    body = r.factors.length ? (
+    const r = trafficExposure(report);
+    body = (
+      <div className="grid gap-4 md:grid-cols-2">
+        <div>
+          <p className="mb-2 text-xs font-semibold text-[var(--fw-heading)]">O que tira pontos da nota (começa em 100)</p>
+          {posture.grade === 'unknown' ? (
+            <p className="text-xs text-[var(--fw-text-muted)]">Ainda não há dados para calcular a nota.</p>
+          ) : posture.findings.length === 0 ? (
+            <p className="text-xs text-[var(--fw-text-muted)]">Nada a descontar no momento.</p>
+          ) : (
+            <ul className="space-y-1.5 text-xs">
+              {posture.findings.map((f) => (
+                <li key={f.id} className="flex justify-between gap-3">
+                  <span className="text-[var(--fw-text-body)]">{f.title}</span>
+                  <span className="tabular-nums font-semibold text-red-500">-{f.penalty}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div>
+          <p className="mb-2 text-xs font-semibold text-[var(--fw-heading)]">Exposição do tráfego no período: {r.level}</p>
+          {r.factors.length ? (
       <ul className="space-y-2">
         {r.factors.map((f) => (
           <li key={f.label} className="text-xs">
@@ -113,11 +137,14 @@ export function BehaviorKpiPanel({
           </li>
         ))}
         <li className="pt-1 text-[11px] text-[var(--fw-text-subtle)]">
-          Total {r.score} de 100 ({r.level}). Os pontos vêm de contato com ameaças, taxa de bloqueio e países incomuns.
+          Mede só o tráfego externo do período escolhido e não entra na nota.
         </li>
       </ul>
-    ) : (
-      <p className="text-xs text-[var(--fw-text-muted)]">Sem dados no período.</p>
+          ) : (
+            <p className="text-xs text-[var(--fw-text-muted)]">Sem dados no período.</p>
+          )}
+        </div>
+      </div>
     );
   } else if (kpi === 'connections') {
     const list = report.ips.slice(0, 15);

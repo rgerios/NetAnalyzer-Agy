@@ -4,7 +4,8 @@ import type { AlertRecord, AuditOverview, BehaviorReport, FirewallVendor, Overvi
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
 import { AskPanel, PillTabs } from './BrainViews.tsx';
-import { riskScore } from './BehaviorExtras.tsx';
+import { trafficExposure } from '../utils/behaviorSignals.ts';
+import { computePosture, GRADE_LABEL, POSTURE_COLOR } from '../utils/posture.ts';
 
 interface TodayViewProps {
   vendor: FirewallVendor;
@@ -117,7 +118,9 @@ export function TodayView({ vendor, overview, username, refreshToken, onInvestig
   const hourly = overview?.hourlyLogVolume ?? [];
   const peak = hourly.reduce<(typeof hourly)[number] | null>((best, h) => (!best || h.total > best.total ? h : best), null);
   const maxHour = Math.max(1, ...hourly.map((h) => h.total));
-  const risk = riskScore(report);
+  const exposure = trafficExposure(report);
+  const posture = useMemo(() => computePosture(overview), [overview]);
+  const postureKnown = posture.grade !== 'unknown';
   const newThreats = report?.threats ?? [];
 
   const summary = [
@@ -131,7 +134,8 @@ export function TodayView({ vendor, overview, username, refreshToken, onInvestig
   const context = [
     `Site: ${overview?.activeSite?.name ?? '-'} (${vendor})`,
     `Alertas abertos: ${active.map((a) => `[${a.severity}] ${a.title}`).slice(0, 10).join('; ') || 'nenhum'}`,
-    t ? `24 h: ${fmt(t.connections)} conexões externas, ${fmt(t.blocked)} bloqueadas, ${fmt(t.threatConnections)} com ameaça, risco ${risk.score}/100` : '',
+    t ? `24 h: ${fmt(t.connections)} conexões externas, ${fmt(t.blocked)} bloqueadas, ${fmt(t.threatConnections)} com ameaça, exposição do tráfego ${exposure.level.toLowerCase()}` : '',
+    postureKnown ? `Nota de segurança: ${posture.score}/100 (${GRADE_LABEL[posture.grade]}; 100 é o melhor)` : '',
     `IPs em ameaça: ${newThreats.slice(0, 8).map((i) => `${i.ip} ${i.threats.join('/')}`).join(', ') || 'nenhum'}`,
     peak ? `Pico de logs: ${peak.hourLabel} (${peak.total})` : '',
   ]
@@ -149,7 +153,7 @@ export function TodayView({ vendor, overview, username, refreshToken, onInvestig
 
   return (
     <div className="space-y-5">
-      <header className="glass-card overflow-hidden p-5 sm:p-6" style={{ ['--glow' as string]: risk.color }}>
+      <header className="glass-card overflow-hidden p-5 sm:p-6" style={{ ['--glow' as string]: POSTURE_COLOR[posture.grade] }}>
         <p className="eyebrow inline-flex items-center gap-1.5">
           <Sun size={12} /> Hoje
         </p>
@@ -194,8 +198,8 @@ export function TodayView({ vendor, overview, username, refreshToken, onInvestig
           { label: 'Alertas abertos', value: active.length, hint: critical ? `${critical} críticos` : 'nenhum crítico', color: critical ? '#f87171' : '#34d399', go: 'overview' as const },
           { label: 'Bloqueios (24 h)', value: t?.blocked ?? 0, hint: t && t.connections ? `${Math.round((t.blocked / t.connections) * 100)}% das conexões externas` : '—', color: '#fbbf24', go: 'behavior' as const, pending: !report },
           { label: 'IPs em ameaça', value: newThreats.length, hint: 'blacklist, botnet ou Tor', color: newThreats.length ? '#f87171' : '#34d399', go: 'behavior' as const, pending: !report },
-          { label: 'Risco do dia', value: risk.score, hint: risk.level, color: risk.color, go: 'behavior' as const, pending: !report },
-        ].map((k) => ('pending' in k && k.pending ? { ...k, color: 'var(--fw-text-faint)', hint: reportFailed ? 'indisponível agora' : 'calculando…' } : k)).map((k) => (
+          { label: 'Nota de segurança', value: posture.score, hint: `${GRADE_LABEL[posture.grade]} · de 100`, color: POSTURE_COLOR[posture.grade], go: 'overview' as const, pending: !postureKnown, pendingHint: overview ? 'sem dados' : 'calculando…' },
+        ].map((k) => ('pending' in k && k.pending ? { ...k, color: 'var(--fw-text-faint)', hint: 'pendingHint' in k && k.pendingHint ? k.pendingHint : reportFailed ? 'indisponível agora' : 'calculando…' } : k)).map((k) => (
           <button key={k.label} type="button" onClick={() => onNavigate(k.go)} className="glass-card overflow-hidden p-3 text-left transition-transform hover:-translate-y-0.5" style={{ ['--glow' as string]: k.color }}>
             <p className="eyebrow">{k.label}</p>
             <p className="mt-1 text-2xl font-semibold tabular-nums" style={{ color: k.color }}>

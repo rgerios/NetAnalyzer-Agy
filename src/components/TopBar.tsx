@@ -3,7 +3,6 @@ import {
   Bell,
   BellOff,
   BellRing,
-  Database,
   Menu,
   Moon,
   Search,
@@ -27,11 +26,9 @@ interface TopBarProps {
   activeSection: ActiveSection;
   activeSiteName?: string;
   overview: AuditOverview | null;
-  onLoadSample: () => void;
   onGoToConnect: () => void;
   onOpenAlertConfig: () => void;
   onInvestigateSyslog: (query: string) => void;
-  loadingSample: boolean;
   onOpenPalette?: () => void;
   onToggleMenu?: () => void;
   menuOpen?: boolean;
@@ -48,11 +45,9 @@ export function TopBar({
   activeSection,
   activeSiteName,
   overview,
-  onLoadSample,
   onGoToConnect,
   onOpenAlertConfig,
   onInvestigateSyslog,
-  loadingSample,
   onOpenPalette,
   onToggleMenu,
   menuOpen = false,
@@ -103,19 +98,19 @@ export function TopBar({
   const sectionLabels: Record<ActiveSection, string> = {
     today: 'Hoje',
     overview: 'Visão Geral',
-    syslogs: 'Análise de Syslogs',
+    syslogs: 'Syslogs',
     destinations: 'Radar de Destinos',
-    behavior: 'Behavior: Mapa de Tráfego e Reputação',
-    troubleshooting: 'Troubleshooting: WHOIS, Portas e Ping',
-    pcap: 'Análise de PCAP (Wireshark/tcpdump)',
-    alb: 'ALB: Application Load Balancer',
+    behavior: 'Behavior',
+    troubleshooting: 'Troubleshooting',
+    pcap: 'Análise PCAP',
+    alb: 'ALB',
     vpcflow: 'VPC Flow Logs',
     waf: 'WAF Logs Insight',
-    rules: 'Regras de Firewall Sem Uso',
-    nats: vendor === 'fortigate' ? 'VIPs, IP Pools & NAT Sem Uso' : 'Políticas NAT Sem Uso',
-    reports: 'Relatório Consolidado',
-    ai: 'Análise Humana com IA',
-    connect: vendor === 'aws' ? 'Contas e Fontes de Log (S3)' : 'Localidades, Conexão e Linux',
+    rules: 'Regras Sem Uso',
+    nats: vendor === 'fortigate' ? 'VIPs & NAT Sem Uso' : 'NATs Sem Uso',
+    reports: 'Relatórios',
+    ai: 'Análise com IA',
+    connect: vendor === 'aws' ? 'Contas & Fontes' : 'Localidades & Linux',
   };
 
   return (
@@ -133,17 +128,13 @@ export function TopBar({
             <Menu className="w-5 h-5" aria-hidden="true" />
           </button>
         )}
-        <span className="text-[var(--fw-text-muted)] whitespace-nowrap shrink-0 hidden xl:inline">NetAnalyzer</span>
-        <span className="text-[var(--fw-text-faint)] hidden xl:inline" aria-hidden="true">
-          /
-        </span>
         <span className="font-medium text-[var(--fw-accent)] whitespace-nowrap shrink-0 hidden xl:inline">
           {theme.label}
         </span>
         <span className="text-[var(--fw-text-faint)] hidden xl:inline" aria-hidden="true">
           /
         </span>
-        <h1 className="font-semibold text-[var(--fw-heading)] truncate">
+        <h1 className="font-semibold text-[var(--fw-heading)] whitespace-nowrap">
           {sectionLabels[activeSection]}
         </h1>
         {activeSiteName && (
@@ -178,6 +169,7 @@ export function TopBar({
           type="button"
           onClick={onToggleToastPopups}
           aria-pressed={toastPopupsEnabled}
+          aria-label="Popups de alerta"
           title={
             toastPopupsEnabled
               ? 'Popups laterais de alerta ativados (clique para silenciar)'
@@ -194,9 +186,6 @@ export function TopBar({
           ) : (
             <BellOff className="w-3.5 h-3.5" aria-hidden="true" />
           )}
-          <span className="hidden lg:inline">
-            {toastPopupsEnabled ? 'Popups ON' : 'Popups OFF'}
-          </span>
         </button>
 
         <div className="relative" ref={popoverRef}>
@@ -329,21 +318,6 @@ export function TopBar({
           )}
         </div>
 
-        {!readOnly && (
-          <button
-            type="button"
-            onClick={onLoadSample}
-            disabled={loadingSample}
-            aria-label={theme.sampleButtonLabel}
-            title={theme.sampleButtonLabel}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[var(--fw-text-body)] bg-[var(--fw-bg)] border border-[var(--fw-border-strong)] rounded-md hover:bg-[var(--fw-surface)] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fw-accent-mid)]"
-          >
-            <Database className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden md:inline">
-              {loadingSample ? 'Carregando...' : theme.sampleButtonLabel}
-            </span>
-          </button>
-        )}
         {!readOnly && (
           <button
             type="button"

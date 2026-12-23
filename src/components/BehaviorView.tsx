@@ -1,14 +1,16 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, DatabaseZap, Globe2, History, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
-import type { BehaviorIntelStatus, BehaviorIp, BehaviorReport, FirewallVendor } from '../types.ts';
+import type { AuditOverview, BehaviorIntelStatus, BehaviorIp, BehaviorReport, FirewallVendor } from '../types.ts';
 import { formatBytes } from '../../shared/destinations.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
 import { WorldMap, type FlowBatch, type MapMode } from './WorldMap.tsx';
 import { BehaviorKpiPanel, type BehaviorKpi } from './BehaviorKpiPanel.tsx';
-import { ActivityClock, BehaviorTv, CountryDrawer, ReplayBar, RiskRing, TvButton, riskScore, trendByCountry, type BehaviorSnapshot } from './BehaviorExtras.tsx';
+import { ActivityClock, BehaviorTv, CountryDrawer, ReplayBar, SecurityScoreRing, TvButton, trendByCountry, type BehaviorSnapshot } from './BehaviorExtras.tsx';
 import { TrafficDisc } from './TrafficDisc.tsx';
 import { AskPanel, ConstellationView, FloatingDrawer, ForceView, PillTabs, SignalRow } from './BrainViews.tsx';
+import { computePosture, GRADE_LABEL, POSTURE_COLOR } from '../utils/posture.ts';
+import { trafficExposure } from '../utils/behaviorSignals.ts';
 import { isPortFilterValid, PortChip, PortFilterInput, PortsRanking } from './PortsPanel.tsx';
 
 const Globe3D = lazy(() =>
@@ -17,6 +19,11 @@ const Globe3D = lazy(() =>
 
 interface BehaviorViewProps {
   vendor: FirewallVendor;
+  /** Fonte da nota de segurança: a mesma da Visão Geral. */
+  overview: AuditOverview | null;
+  /** Ambientes que o usuário pode ver (troca e rodízio no Modo TV). */
+  vendors: FirewallVendor[];
+  onSelectVendor: (vendor: FirewallVendor) => void;
   refreshToken: number;
   onInvestigate: (query: string) => void;
   onWhois?: (ip: string) => void;
@@ -79,7 +86,7 @@ function Sparkline({ values, color }: { values: number[]; color: string }) {
   );
 }
 
-export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onAskAi }: BehaviorViewProps) {
+export function BehaviorView({ vendor, overview, vendors, onSelectVendor, refreshToken, onInvestigate, onWhois, onAskAi }: BehaviorViewProps) {
   const [lens, setLens] = useState<Lens>(() => {
     try {
       const v = localStorage.getItem('fwaudit:behavior-lens');
@@ -260,6 +267,15 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
     setSnaps([]);
     setReplay(null);
   }, [vendor, minutes, dstPort]);
+  // trocar de ambiente não pode deixar na tela os números do anterior
+  useEffect(() => {
+    setReport(null);
+    setBatch(null);
+    setHistory([]);
+    setSelected(null);
+    setKpi(null);
+    setError(null);
+  }, [vendor]);
   useEffect(() => {
     if (!replay?.playing) return;
     const id = window.setInterval(() => {
@@ -280,18 +296,32 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
   const t = report?.totals;
   const bases = intel?.ready ?? false;
 
-  const riskInfo = riskScore(report);
-  const riskColor = riskInfo.color;
+  const exposure = trafficExposure(report);
+  const posture = useMemo(() => computePosture(overview), [overview]);
   const behaviorContext = report
     ? [
         `Período: últimos ${minutes} min · ${fmt(report.totals.connections)} conexões externas · ${fmt(report.totals.blocked)} bloqueadas · ${fmt(report.totals.threatConnections)} com IPs em listas de ameaça`,
-        `Risco: ${riskInfo.score}/100 (${riskInfo.level})`,
+        posture.grade === 'unknown' ? 'Nota de segurança: sem dados' : `Nota de segurança: ${posture.score}/100 (${GRADE_LABEL[posture.grade]}; 100 é o melhor)`,
+        `Exposição do tráfego: ${exposure.level}`,
         `Países: ${report.countries.slice(0, 8).map((c) => `${c.code} ${c.connections}`).join(', ')}`,
         `Portas: ${(report.ports ?? []).slice(0, 8).map((p) => `${p.port}/${p.proto} ${p.connections}`).join(', ')}`,
         `IPs em ameaça: ${report.threats.slice(0, 10).map((i) => `${i.ip} (${i.country ?? '?'}, ${i.threats.join('/')})`).join(', ') || 'nenhum'}`,
       ].join('\n')
     : '';
-  const mapEl =
+  const updateButton = (
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void updateNow()}
+            disabled={intel?.updating}
+            className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--fw-border-strong)] bg-white text-[var(--fw-heading)] hover:bg-[var(--fw-surface)] disabled:opacity-60"
+          >
+            {intel?.updating ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />}
+            {intel?.updating ? 'Atualizando bases…' : 'Atualizar bases agora'}
+          </button>
+        </div>
+  );
+  const renderMap = (fill: boolean) =>
     dim === '3d' ? (
       <Suspense fallback={<div className="h-80 grid place-items-center text-xs text-[var(--fw-text-muted)]">Carregando globo 3D…</div>}>
         <Globe3D
@@ -302,6 +332,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
           onSelect={setSelected}
           batch={shownBatch}
           replayMs={REALTIME_MS}
+          fill={fill}
         />
       </Suspense>
     ) : (
@@ -313,6 +344,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
         onSelect={setSelected}
         batch={shownBatch}
         replayMs={REALTIME_MS}
+          fill={fill}
         trend={trend}
         totalConnections={report?.totals.connections ?? 0}
         threatLayer={threatLayer}
@@ -321,14 +353,28 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
 
   return (
     <div className="space-y-4">
-      {tv && <BehaviorTv report={report} map={mapEl} onClose={closeTv} />}
+      {tv && (
+        <BehaviorTv
+          report={report}
+          posture={posture}
+          flows={batch?.flows ?? []}
+          map={renderMap(true)}
+          vendor={vendor}
+          vendors={vendors}
+          siteName={overview?.activeSite?.name}
+          periodLabel={RANGES.find((r) => r.minutes === minutes)?.label ?? `${minutes} min`}
+          error={error}
+          onSelectVendor={onSelectVendor}
+          onClose={closeTv}
+        />
+      )}
       <div className="bg-white border border-[var(--fw-border)] rounded-lg p-3 flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-1 p-1 bg-[var(--fw-surface-alt)] rounded-md" role="group" aria-label="Modo do mapa">
           <button type="button" onClick={() => setMode('realtime')} aria-pressed={mode === 'realtime'} className={segment(mode === 'realtime')}>
-            Real Time View
+            Tempo real
           </button>
           <button type="button" onClick={() => setMode('static')} aria-pressed={mode === 'static'} className={segment(mode === 'static')}>
-            Static View
+            Mapa de calor
           </button>
         </div>
         <div className="flex items-center gap-1 p-1 bg-[var(--fw-surface-alt)] rounded-md" role="group" aria-label="Visualização do mapa">
@@ -357,7 +403,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
             setDstPort(dstPortInput.trim());
           }}
         >
-          <PortFilterInput value={dstPortInput} onChange={setDstPortInput} className="w-52 !py-1.5" />
+          <PortFilterInput value={dstPortInput} onChange={setDstPortInput} className="w-40 !py-1.5" />
           <button type="submit" className="px-3 py-1.5 text-xs font-medium text-white bg-[var(--fw-accent)] rounded-md hover:bg-[var(--fw-accent-hover)]">
             Filtrar porta
           </button>
@@ -374,17 +420,6 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
             {vendor === 'aws' ? 'Região AWS em' : 'Firewall em'} <strong className="text-[var(--fw-heading)]">{flagEmoji(report.origin.country)} {countryName(report.origin.country)}</strong>
           </p>
         )}
-        <div className="md:ml-auto flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void updateNow()}
-            disabled={intel?.updating}
-            className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md border border-[var(--fw-border-strong)] bg-white text-[var(--fw-heading)] hover:bg-[var(--fw-surface)] disabled:opacity-60"
-          >
-            {intel?.updating ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />}
-            {intel?.updating ? 'Atualizando bases…' : 'Atualizar bases agora'}
-          </button>
-        </div>
       </div>
 
       {!bases && !loading && (
@@ -394,6 +429,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
             As bases de GeoIP e reputação ainda não foram baixadas. Clique em <strong>Atualizar bases agora</strong> (o servidor precisa de acesso à
             internet só para baixar; os IPs dos logs nunca saem dele).
           </p>
+          {updateButton}
         </div>
       )}
       {updateMsg && (
@@ -407,36 +443,15 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
         </p>
       )}
 
-      {report && topDest && (
-        <section className="rounded-lg border border-[var(--fw-border)] bg-white p-4" aria-label="Para onde vai o tráfego">
-          <p className="text-sm text-[var(--fw-heading)]">
-            <strong>
-              {abroad > 0 ? Math.round((topDest.connections / Math.max(1, report.totals.connections)) * 100) : 0}% das conexões
-            </strong>{' '}
-            vão para {flagEmoji(topDest.code)} <strong>{countryName(topDest.code)}</strong> ({fmt(topDest.connections)} conexões, {fmt(topDest.ips)} IPs)
-            {topBytes && topBytes.code !== topDest.code ? (
-              <>
-                ; o maior volume de dados vai para {flagEmoji(topBytes.code)} <strong>{countryName(topBytes.code)}</strong> ({formatBytes(topBytes.bytes)})
-              </>
-            ) : (
-              <> e também concentra o maior volume ({formatBytes(topDest.bytes)})</>
-            )}
-            . {report.totals.threatConnections > 0 ? `Atenção: ${fmt(report.totals.threatConnections)} conexões foram para IPs em listas de ameaça.` : 'Nenhuma conexão para IPs em listas de ameaça.'}
-          </p>
-        </section>
-      )}
-
-      <ActivityClock vendor={vendor} minutes={minutes} refreshToken={refreshToken} unit={vendor === 'aws' ? 'requisições' : 'conexões'} />
-
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-[minmax(250px,1.4fr)_repeat(4,minmax(0,1fr))] gap-3">
         <button
           type="button"
           onClick={() => toggleKpi('risk')}
           aria-pressed={kpi === 'risk'}
-          className={`glass-card overflow-hidden p-3 col-span-2 md:col-span-1 grid place-items-center text-left transition-transform hover:-translate-y-0.5 ${kpi === 'risk' ? 'ring-2 ring-[var(--fw-accent-mid)]' : ''}`}
-          style={{ ['--glow' as string]: riskColor }}
+          className={`glass-card overflow-hidden p-3 col-span-2 md:col-span-4 xl:col-span-1 flex items-center text-left transition-transform hover:-translate-y-0.5 ${kpi === 'risk' ? 'ring-2 ring-[var(--fw-accent-mid)]' : ''}`}
+          style={{ ['--glow' as string]: POSTURE_COLOR[posture.grade] }}
         >
-          <RiskRing report={report} />
+          <SecurityScoreRing posture={posture} report={report} />
         </button>
         {[
           { label: 'Conexões externas', value: fmt(t?.connections ?? 0), hint: `${fmt(report?.publicIps ?? 0)} IPs públicos`, key: 'connections', color: '#38bdf8' },
@@ -464,6 +479,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
         <BehaviorKpiPanel
           kpi={kpi}
           report={report}
+          posture={posture}
           isAws={vendor === 'aws'}
           onClose={() => setKpi(null)}
           onInvestigate={onInvestigate}
@@ -476,21 +492,11 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-4 items-start">
+        <div className="min-w-0 space-y-4">
         <section className="bg-white border border-[var(--fw-border)] rounded-lg p-4" aria-label="Mapa mundi de tráfego">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <PillTabs tabs={LENSES} value={lens} onChange={chooseLens} label="Modo de visualização" />
-            {lens !== 'map' && (
-              <p className="text-[11px] text-[var(--fw-text-subtle)]">
-                {lens === 'disc' ? 'Países, portas e IPs em anéis' : lens === 'constellation' ? 'Clique num país para abrir o leque de IPs' : 'Origens internas → IPs públicos → países'}
-              </p>
-            )}
-          </div>
-          {lens === 'map' && (<>
-          <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3">
-            <h2 className="text-sm font-semibold text-[var(--fw-heading)] inline-flex items-center gap-2">
-              <Globe2 className="w-4 h-4" aria-hidden="true" />
-              {mode === 'realtime' ? 'Tráfego em tempo real' : 'Mapa de calor por país'}
-            </h2>
+            {lens === 'map' && (
             <div className="flex flex-wrap items-center gap-2">
               {dim === '2d' && (
                 <button
@@ -524,21 +530,23 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
                 }}
               />
             </div>
-            <p className="basis-full text-[11px] text-[var(--fw-text-muted)] tabular-nums text-right">
-              {report ? `${fmt(report.analyzedEvents)} eventos analisados${report.truncated ? ' (agrupamentos menores omitidos)' : ''}` : ''}
-            </p>
+            )}
+            {lens !== 'map' && (
+              <p className="text-[11px] text-[var(--fw-text-subtle)]">
+                {lens === 'disc' ? 'Países, portas e IPs em anéis' : lens === 'constellation' ? 'Clique num país para abrir o leque de IPs' : 'Origens internas → IPs públicos → países'}
+              </p>
+            )}
           </div>
-          </>)}
           {lens !== 'map' ? (
             <div className="brain-stage relative -mx-1 rounded-xl">
               {lens !== 'disc' && (
                 <FloatingDrawer title="Sinais do período">
-                  {riskInfo.factors.map((f) => (
+                  {exposure.factors.map((f) => (
                     <SignalRow key={f.label} label={f.label} pct={(f.points / f.max) * 100} color={f.points / f.max > 0.5 ? '#f87171' : f.points > 0 ? '#fbbf24' : '#34d399'} hint={`${f.points} de ${f.max} pontos`} />
                   ))}
                   <SignalRow label="Bloqueadas" pct={t && t.connections ? (t.blocked / t.connections) * 100 : 0} color="#fbbf24" />
                   <SignalRow label="Fora do país de origem" pct={t && t.connections ? (abroad / t.connections) * 100 : 0} color="#38bdf8" />
-                  <p className="mt-2 text-[10px] text-[var(--fw-text-subtle)]">Risco geral: <strong style={{ color: riskInfo.color }}>{riskInfo.score} · {riskInfo.level}</strong></p>
+                  <p className="mt-2 text-[10px] text-[var(--fw-text-subtle)]">Exposição do tráfego: <strong style={{ color: exposure.color }}>{exposure.level}</strong></p>
                 </FloatingDrawer>
               )}
               {lens === 'disc' && (
@@ -561,7 +569,7 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
             <div className="h-80 grid place-items-center text-xs text-[var(--fw-text-muted)]">Carregando…</div>
           ) : (
             <div className="relative">
-              {!tv && mapEl}
+              {!tv && renderMap(false)}
               {tv && <div className="h-80 grid place-items-center text-xs text-[var(--fw-text-muted)]">O mapa está em Modo TV.</div>}
               {!tv && selected && report && (
                 <CountryDrawer vendor={vendor} code={selected} report={report} trend={trend.get(selected)} onClose={() => setSelected(null)} onInvestigate={onInvestigate} onWhois={onWhois} />
@@ -592,6 +600,11 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
             ) : (
               <span>Cor do país = volume de conexões (quente = mais). Pontos vermelhos marcam os destinos.</span>
             )}
+            {report && (
+              <span className="ml-auto tabular-nums">
+                {fmt(report.analyzedEvents)} eventos analisados{report.truncated ? ' (agrupamentos menores omitidos)' : ''}
+              </span>
+            )}
           </div>
           <details className="mt-2 text-[11px] text-[var(--fw-text-muted)]">
             <summary className="cursor-pointer select-none font-medium text-[var(--fw-accent-mid)]">Como ler o mapa</summary>
@@ -610,8 +623,28 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
           </details>
           </>)}
         </section>
+      {report && topDest && (
+        <section className="rounded-lg border border-[var(--fw-border)] bg-white p-4" aria-label="Para onde vai o tráfego">
+          <p className="text-sm text-[var(--fw-heading)]">
+            <strong>
+              {abroad > 0 ? Math.round((topDest.connections / Math.max(1, report.totals.connections)) * 100) : 0}% das conexões
+            </strong>{' '}
+            vão para {flagEmoji(topDest.code)} <strong>{countryName(topDest.code)}</strong> ({fmt(topDest.connections)} conexões, {fmt(topDest.ips)} IPs)
+            {topBytes && topBytes.code !== topDest.code ? (
+              <>
+                ; o maior volume de dados vai para {flagEmoji(topBytes.code)} <strong>{countryName(topBytes.code)}</strong> ({formatBytes(topBytes.bytes)})
+              </>
+            ) : (
+              <> e também concentra o maior volume ({formatBytes(topDest.bytes)})</>
+            )}
+            . {report.totals.threatConnections > 0 ? `Atenção: ${fmt(report.totals.threatConnections)} conexões foram para IPs em listas de ameaça.` : 'Nenhuma conexão para IPs em listas de ameaça.'}
+          </p>
+        </section>
+      )}
+        </div>
 
         <aside className="space-y-4">
+          <ActivityClock vendor={vendor} minutes={minutes} refreshToken={refreshToken} unit={vendor === 'aws' ? 'requisições' : 'conexões'} />
           {onAskAi && report && (
             <AskPanel
               onAsk={onAskAi}
@@ -769,10 +802,13 @@ export function BehaviorView({ vendor, refreshToken, onInvestigate, onWhois, onA
       )}
 
       <section className="bg-white border border-[var(--fw-border)] rounded-lg p-3 text-xs" aria-label="Bases de inteligência">
+        <div className="flex flex-wrap items-center gap-3">
         <button type="button" onClick={() => setShowSources((v) => !v)} className="font-semibold text-[var(--fw-heading)] inline-flex items-center gap-2" aria-expanded={showSources}>
           Bases offline · última verificação: {when(intel?.lastCheckAt ?? null)}
           {intel?.sources.some((s) => s.error) && <AlertTriangle className="w-3.5 h-3.5 text-amber-600" aria-label="Há fontes com erro" />}
         </button>
+        {bases && updateButton}
+        </div>
         {showSources && (
           <table className="mt-2 w-full">
             <thead>

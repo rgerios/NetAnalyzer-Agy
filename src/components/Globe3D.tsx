@@ -15,6 +15,8 @@ interface Globe3DProps {
   batch: FlowBatch | null;
   /** Janela (ms) em que um lote é reproduzido: igual ao intervalo de atualização. */
   replayMs: number;
+  /** Ocupa toda a altura do contêiner (Modo TV). */
+  fill?: boolean;
 }
 
 type LonLat = [number, number];
@@ -59,7 +61,7 @@ interface Palette {
 /** Altura do arco sobre a superfície (fração do raio): maior para rotas mais longas. */
 const liftMax = (dist: number) => 0.05 + 0.2 * (dist / Math.PI);
 
-export function Globe3D({ countries, originCode, mode, selected, onSelect, batch, replayMs }: Globe3DProps) {
+export function Globe3D({ countries, originCode, mode, selected, onSelect, batch, replayMs, fill = false }: Globe3DProps) {
   const geo = useMemo(() => getWorldGeo(), []);
   const still = useMemo(() => reducedMotion(), []);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -152,7 +154,7 @@ export function Globe3D({ countries, originCode, mode, selected, onSelect, batch
     if (!el || !canvas) return;
     const apply = () => {
       const w = Math.max(320, Math.round(el.clientWidth));
-      const h = Math.round(Math.min(680, Math.max(380, w * 0.5)));
+      const h = fill ? Math.max(320, Math.round(el.clientHeight)) : Math.round(Math.min(680, Math.max(380, w * 0.5)));
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       size.current = { w, h, dpr };
       canvas.width = Math.round(w * dpr);
@@ -164,7 +166,7 @@ export function Globe3D({ countries, originCode, mode, selected, onSelect, batch
     const ro = new ResizeObserver(apply);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [fill]);
 
   // Laço de animação: gira o globo, desenha tudo e move as conexões reais
   useEffect(() => {
@@ -511,7 +513,7 @@ export function Globe3D({ countries, originCode, mode, selected, onSelect, batch
   const hovered = hover ? byCode.get(hover.code) : null;
 
   return (
-    <div ref={containerRef} className="relative rounded-md bg-[var(--fw-surface-soft)] overflow-hidden select-none">
+    <div ref={containerRef} className={`relative rounded-md overflow-hidden select-none ${fill ? 'h-full bg-[#0b1626]' : 'bg-[var(--fw-surface-soft)]'}`}>
       <canvas
         ref={canvasRef}
         role="img"
@@ -530,7 +532,7 @@ export function Globe3D({ countries, originCode, mode, selected, onSelect, batch
           onClick={() => setSpinning((s) => !s)}
           aria-pressed={spinning}
           title={spinning ? 'Pausar a rotação' : 'Girar automaticamente'}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[var(--fw-border-strong)] bg-white/90 text-[var(--fw-heading)] hover:bg-white"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border ${fill ? 'border-slate-600 bg-slate-900/80 text-slate-200 hover:bg-slate-800' : 'border-[var(--fw-border-strong)] bg-white/90 text-[var(--fw-heading)] hover:bg-white'}`}
         >
           {spinning ? <Pause className="w-3.5 h-3.5" aria-hidden="true" /> : <Play className="w-3.5 h-3.5" aria-hidden="true" />}
           {spinning ? 'Pausar' : 'Girar'}
@@ -541,7 +543,7 @@ export function Globe3D({ countries, originCode, mode, selected, onSelect, batch
             if (originLL) rot.current = [originLL[0], Math.max(-45, Math.min(45, originLL[1] * 0.6))];
           }}
           title="Voltar a mostrar o país de origem"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[var(--fw-border-strong)] bg-white/90 text-[var(--fw-heading)] hover:bg-white"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border ${fill ? 'border-slate-600 bg-slate-900/80 text-slate-200 hover:bg-slate-800' : 'border-[var(--fw-border-strong)] bg-white/90 text-[var(--fw-heading)] hover:bg-white'}`}
         >
           <LocateFixed className="w-3.5 h-3.5" aria-hidden="true" /> Origem
         </button>

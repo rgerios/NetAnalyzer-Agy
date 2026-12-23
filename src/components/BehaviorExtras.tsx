@@ -1,9 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Maximize2, Pause, Play, Radar, ShieldAlert, X } from 'lucide-react';
-import type { BehaviorCountry, BehaviorHourly, BehaviorIp, BehaviorReport, FirewallVendor, SyslogEvent } from '../types.ts';
+import type { BehaviorCountry, BehaviorFlow, BehaviorHourly, BehaviorIp, BehaviorReport, FirewallVendor, SyslogEvent } from '../types.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { formatBytes } from '../../shared/destinations.ts';
 import { countryName, flagEmoji } from '../utils/countryNames.ts';
+import { GRADE_LABEL, POSTURE_COLOR, type PostureResult } from '../utils/posture.ts';
+import { mergeTvBlocks, nextTvVendor, trafficExposure, type TvBlock } from '../utils/behaviorSignals.ts';
+import { VENDOR_THEMES } from '../utils/vendorTheme.ts';
 
 const fmt = (n: number) => n.toLocaleString('pt-BR');
 
@@ -14,68 +18,44 @@ export interface BehaviorSnapshot {
   totals: BehaviorReport['totals'];
 }
 
-// ---------------------------------------------------------------------------
-// Nível de risco (0 a 100)
-// ---------------------------------------------------------------------------
-
-export interface RiskFactor {
-  label: string;
-  points: number;
-  max: number;
-}
-
-export function riskScore(report: BehaviorReport | null): { score: number; level: string; color: string; factors: RiskFactor[] } {
-  if (!report || report.totals.connections === 0) return { score: 0, level: 'Sem dados', color: '#64748b', factors: [] };
-  const t = report.totals;
-  const threatPts = t.threatConnections > 0 ? Math.min(55, 12 + Math.log10(1 + t.threatConnections) * 14 + (t.threatConnections / t.connections) * 60) : 0;
-  const blockedPts = Math.min(20, (t.blocked / t.connections) * 40);
-  const threatCountries = report.countries.filter((c) => c.threatIps > 0 && c.code !== report.origin.country).length;
-  const spreadPts = Math.min(15, threatCountries * 5);
-  const unknownPts = Math.min(10, (t.unknownConnections / t.connections) * 40);
-  const factors: RiskFactor[] = [
-    { label: 'Contato com IPs em listas de ameaça', points: Math.round(threatPts), max: 55 },
-    { label: 'Proporção de conexões bloqueadas', points: Math.round(blockedPts), max: 20 },
-    { label: 'Países diferentes com ameaça', points: Math.round(spreadPts), max: 15 },
-    { label: 'Destinos sem país identificado', points: Math.round(unknownPts), max: 10 },
-  ];
-  const score = Math.min(100, Math.round(threatPts + blockedPts + spreadPts + unknownPts));
-  const level = score < 25 ? 'Baixo' : score < 50 ? 'Moderado' : score < 75 ? 'Alto' : 'Crítico';
-  const color = score < 25 ? '#34d399' : score < 50 ? '#fbbf24' : score < 75 ? '#fb923c' : '#f43f5e';
-  return { score, level, color, factors };
-}
-
-export function RiskRing({ report, size = 84 }: { report: BehaviorReport | null; size?: number }) {
-  const r = riskScore(report);
-  const stroke = 9;
+/** Nota de segurança: a mesma da Visão Geral e do Hoje. Quanto maior, melhor. */
+export function SecurityScoreRing({ posture, report, size = 72 }: { posture: PostureResult; report: BehaviorReport | null; size?: number }) {
+  const known = posture.grade !== 'unknown';
+  const color = POSTURE_COLOR[posture.grade];
+  const exposure = trafficExposure(report);
+  const stroke = size * 0.11;
   const rad = (size - stroke) / 2;
   const circ = 2 * Math.PI * rad;
-  const title = r.factors.map((f) => `${f.label}: ${f.points}/${f.max}`).join('\n');
   return (
-    <div className="flex items-center gap-3" title={title || 'Sem dados no período'}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={`Nível de risco ${r.score} de 100, ${r.level}`}>
+    <div className="flex items-center gap-3">
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="shrink-0" role="img" aria-label={known ? `Nota de segurança ${posture.score} de 100, ${GRADE_LABEL[posture.grade]}` : 'Nota de segurança sem dados'}>
         <circle cx={size / 2} cy={size / 2} r={rad} fill="none" stroke="var(--fw-border)" strokeWidth={stroke} />
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={rad}
-          fill="none"
-          stroke={r.color}
-          strokeWidth={stroke}
-          strokeLinecap="round"
-          strokeDasharray={`${(r.score / 100) * circ} ${circ}`}
-          transform={`rotate(-90 ${size / 2} ${size / 2})`}
-          style={{ filter: `drop-shadow(0 0 5px ${r.color})`, transition: 'stroke-dasharray 900ms ease-out' }}
-        />
+        {known && posture.score > 0 && (
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={rad}
+            fill="none"
+            stroke={color}
+            strokeWidth={stroke}
+            strokeLinecap="round"
+            strokeDasharray={`${(posture.score / 100) * circ} ${circ}`}
+            transform={`rotate(-90 ${size / 2} ${size / 2})`}
+            style={{ transition: 'stroke-dasharray 900ms ease-out' }}
+          />
+        )}
         <text x="50%" y="50%" textAnchor="middle" dominantBaseline="central" fontSize={size * 0.3} fontWeight={700} fill="var(--fw-heading)">
-          {r.score}
+          {known ? posture.score : '–'}
         </text>
       </svg>
       <div className="min-w-0">
-        <p className="eyebrow">Nível de risco</p>
-        <p className="text-lg font-semibold" style={{ color: r.color }}>
-          {r.level}
+        <p className="eyebrow">Nota de segurança</p>
+        <p className="font-semibold" style={{ color, fontSize: Math.max(16, size * 0.2) }}>
+          {GRADE_LABEL[posture.grade]}
         </p>
-        <p className="text-[10px] text-[var(--fw-text-subtle)]">passe o mouse para ver o cálculo</p>
+        <p className="text-[11px] text-[var(--fw-text-subtle)]">
+          Exposição do tráfego: <span className="inline-flex items-center gap-1 whitespace-nowrap font-semibold text-[var(--fw-heading)]"><i className="h-2 w-2 rounded-full" style={{ background: exposure.color }} aria-hidden="true" />{exposure.level}</span>
+        </p>
       </div>
     </div>
   );
@@ -465,13 +445,50 @@ export function ReplayBar({
 // Modo TV
 // ---------------------------------------------------------------------------
 
+const TV_ROTATE_MS = 45_000;
+const TV_EMPTY_MS = 10_000;
+const TV_THEME = {
+  '--fw-heading': '#f1f5f9',
+  '--fw-text-body': '#cbd5e1',
+  '--fw-text-muted': '#94a3b8',
+  '--fw-text-subtle': '#94a3b8',
+  '--fw-border': '#26374d',
+  '--fw-border-strong': '#3b4f69',
+  '--fw-surface-alt': '#16263a',
+} as React.CSSProperties;
+
+function readTvRotation(): { on: boolean; skip: FirewallVendor[] } {
+  try {
+    const v = JSON.parse(localStorage.getItem('fwaudit:tv-rotation') ?? '{}') as { on?: unknown; skip?: unknown };
+    return { on: v.on === true, skip: Array.isArray(v.skip) ? (v.skip as FirewallVendor[]) : [] };
+  } catch {
+    return { on: false, skip: [] };
+  }
+}
+
 export function BehaviorTv({
   report,
+  posture,
+  flows,
   map,
+  vendor,
+  vendors,
+  siteName,
+  periodLabel,
+  error,
+  onSelectVendor,
   onClose,
 }: {
   report: BehaviorReport | null;
+  posture: PostureResult;
+  flows: BehaviorFlow[];
   map: React.ReactNode;
+  vendor: FirewallVendor;
+  vendors: FirewallVendor[];
+  siteName?: string;
+  periodLabel: string;
+  error: string | null;
+  onSelectVendor: (vendor: FirewallVendor) => void;
   onClose: () => void;
 }) {
   useEffect(() => {
@@ -489,79 +506,186 @@ export function BehaviorTv({
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     };
   }, [onClose]);
+
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const [rotation, setRotation] = useState(readTvRotation);
+  const saveRotation = (next: { on: boolean; skip: FirewallVendor[] }) => {
+    setRotation(next);
+    try {
+      localStorage.setItem('fwaudit:tv-rotation', JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+  };
+  const selectRef = useRef(onSelectVendor);
+  selectRef.current = onSelectVendor;
+  const empty = report?.totals.connections === 0;
+  const upcoming = rotation.on ? nextTvVendor(vendors, rotation.skip, vendor) : null;
+  useEffect(() => {
+    if (!upcoming) return;
+    const id = window.setTimeout(() => selectRef.current(upcoming), empty ? TV_EMPTY_MS : TV_ROTATE_MS);
+    return () => window.clearTimeout(id);
+  }, [upcoming, vendor, empty]);
+
+  const [blocks, setBlocks] = useState<TvBlock[]>([]);
+  useEffect(() => setBlocks([]), [vendor]);
+  useEffect(() => {
+    if (flows.length) setBlocks((prev) => mergeTvBlocks(prev, flows));
+  }, [flows]);
+
   const t = report?.totals;
-  const top = (report?.countries ?? []).filter((c) => c.code !== report?.origin.country).slice(0, 6);
-  const max = top[0]?.connections ?? 1;
-  const threats = (report?.threats ?? []).slice(0, 5);
-  return (
-    <div className="fixed inset-0 z-[80] overflow-auto bg-[#08111d] text-slate-100 p-5" role="dialog" aria-label="Behavior em modo TV">
-      <div className="mx-auto max-w-[1800px]">
-        <header className="flex items-center justify-between gap-3">
-          <h2 className="inline-flex items-center gap-2 text-lg font-semibold">
-            <Radar className="w-5 h-5 text-[#ff9900]" aria-hidden="true" /> Behavior · tráfego ao vivo
+  const blockedCountries = (report?.countries ?? []).filter((c) => c.blocked > 0).sort((a, b) => b.blocked - a.blocked).slice(0, 5);
+  const maxBlocked = blockedCountries[0]?.blocked ?? 1;
+  const threats = (report?.threats ?? []).slice(0, 4);
+  const stale = !!report && now - Date.parse(report.generatedAt) > 60_000;
+  const panel = 'rounded-xl border border-slate-700/60 bg-slate-900/40';
+  const heading = 'text-xs font-semibold uppercase tracking-[0.12em] text-slate-400';
+
+  // Direto no <body>: dentro da tela, o espaçamento entre blocos deixava uma faixa do painel aparecendo embaixo.
+  return createPortal(
+    <div className="fixed inset-0 z-[1000] flex flex-col gap-4 overflow-auto bg-[#08111d] p-4 text-slate-100 xl:overflow-hidden" style={TV_THEME} role="dialog" aria-modal="true" aria-label="Behavior em modo TV">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-2">
+        <div>
+          <h2 className="inline-flex items-center gap-2 text-xl font-semibold">
+            <Radar className="h-5 w-5 text-[#ff9900]" aria-hidden="true" /> {VENDOR_THEMES[vendor].label}
+            {siteName ? <span className="font-normal text-slate-400">· {siteName}</span> : null}
           </h2>
+          <p className={`text-xs ${stale || error ? 'font-semibold text-amber-400' : 'text-slate-400'}`} role="status">
+            {report ? `${stale ? 'Dados podem estar desatualizados' : `Últimos ${periodLabel}`} · atualizado às ${new Date(report.generatedAt).toLocaleTimeString('pt-BR')}` : 'Carregando…'}
+            {error ? ` · ${error}` : ''}
+          </p>
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-3">
+          {vendors.length > 1 && (
+            <>
+              <div className="flex gap-1 rounded-md bg-slate-800/70 p-1" role="group" aria-label="Ambiente">
+                {vendors.map((v) => (
+                  <button key={v} type="button" onClick={() => onSelectVendor(v)} aria-pressed={v === vendor} className={`rounded px-3 py-1 text-xs font-semibold ${v === vendor ? 'bg-slate-100 text-slate-900' : 'text-slate-300 hover:text-white'}`}>
+                    {VENDOR_THEMES[v].label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => saveRotation({ ...rotation, on: !rotation.on })}
+                aria-pressed={rotation.on}
+                title="Troca de ambiente a cada 45 segundos"
+                className={`rounded-md border px-3 py-1.5 text-xs font-semibold ${rotation.on ? 'border-sky-400 bg-sky-400/15 text-sky-300' : 'border-slate-600 text-slate-300 hover:bg-slate-800'}`}
+              >
+                Rodízio {rotation.on ? 'ligado' : 'desligado'}
+              </button>
+              {rotation.on &&
+                vendors.map((v) => (
+                  <label key={v} className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={!rotation.skip.includes(v)}
+                      onChange={(e) => saveRotation({ ...rotation, skip: e.target.checked ? rotation.skip.filter((x) => x !== v) : [...rotation.skip, v] })}
+                      aria-label={`Incluir ${VENDOR_THEMES[v].label} no rodízio`}
+                    />
+                    {VENDOR_THEMES[v].label}
+                  </label>
+                ))}
+            </>
+          )}
+          <time className="text-3xl font-semibold tabular-nums">{new Date(now).toLocaleTimeString('pt-BR')}</time>
           <button type="button" onClick={onClose} className="inline-flex items-center gap-1.5 rounded-md border border-slate-600 px-3 py-1.5 text-xs hover:bg-slate-800">
-            <X className="w-3.5 h-3.5" aria-hidden="true" /> Sair (Esc)
+            <X className="h-3.5 w-3.5" aria-hidden="true" /> Sair (Esc)
           </button>
-        </header>
-        <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
-          <div className="rounded-xl border border-slate-700/60 bg-slate-900/40 p-3">{map}</div>
-          <div className="space-y-4">
-            <div className="rounded-xl border border-slate-700/60 bg-slate-900/40 p-4">
-              <RiskRing report={report} size={110} />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              {[
-                ['Conexões', fmt(t?.connections ?? 0), '#38bdf8'],
-                ['Países', fmt(t?.countries ?? 0), '#2dd4bf'],
-                ['Bloqueadas', fmt(t?.blocked ?? 0), '#fbbf24'],
-                ['Ameaças', fmt(t?.threatConnections ?? 0), '#f87171'],
-              ].map(([label, value, color]) => (
-                <div key={label} className="rounded-xl border border-slate-700/60 bg-slate-900/40 p-3">
-                  <p className="text-[10px] uppercase tracking-[0.14em] text-slate-400">{label}</p>
-                  <p className="text-3xl font-bold tabular-nums" style={{ color }}>
-                    {value}
-                  </p>
-                </div>
-              ))}
-            </div>
-            <div className="rounded-xl border border-slate-700/60 bg-slate-900/40 p-4">
-              <p className="text-[10px] uppercase tracking-[0.14em] text-slate-400">Destinos mais acessados</p>
-              <ul className="mt-2 space-y-2 text-sm">
-                {top.map((c) => (
+        </div>
+      </header>
+
+      <div className="grid min-h-0 flex-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(340px,24vw)]">
+        <div className="flex min-h-0 min-w-0 flex-col gap-4">
+          <div className="h-[60vh] min-h-0 xl:h-auto xl:flex-1">{map}</div>
+          <div className="grid shrink-0 grid-cols-2 gap-4 md:grid-cols-4">
+            {[
+              [vendor === 'aws' ? 'Requisições' : 'Conexões', t?.connections, '#38bdf8'],
+              ['Bloqueadas', t?.blocked, '#fbbf24'],
+              ['Ameaças', t?.threatConnections, '#f87171'],
+              ['Países', t?.countries, '#2dd4bf'],
+            ].map(([label, value, color]) => (
+              <div key={label as string} className={`${panel} px-4 py-3`}>
+                <p className={heading}>{label}</p>
+                <p className="font-bold leading-tight tabular-nums" style={{ color: color as string, fontSize: 'clamp(2rem, 3.2vw, 4rem)' }}>
+                  {value === undefined ? '…' : fmt(value as number)}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex min-h-0 flex-col gap-4 xl:overflow-hidden">
+          <div className={`${panel} shrink-0 p-4`}>
+            <SecurityScoreRing posture={posture} report={report} size={116} />
+          </div>
+          <div className={`${panel} shrink-0 p-4`}>
+            <p className={heading}>Países mais bloqueados</p>
+            {blockedCountries.length === 0 ? (
+              <p className="mt-2 text-sm text-slate-400">{report ? 'Nenhum bloqueio com país identificado no período.' : 'Carregando…'}</p>
+            ) : (
+              <ul className="mt-2 space-y-2 text-base">
+                {blockedCountries.map((c) => (
                   <li key={c.code}>
-                    <div className="flex justify-between">
-                      <span>
-                        {flagEmoji(c.code)} {countryName(c.code)}
+                    <div className="flex justify-between gap-3">
+                      <span className="truncate">
+                        <span className="mr-2">{flagEmoji(c.code)}</span>
+                        {countryName(c.code)}
                       </span>
-                      <span className="tabular-nums text-slate-300">{fmt(c.connections)}</span>
+                      <span className="tabular-nums text-amber-300">{fmt(c.blocked)}</span>
                     </div>
-                    <div className="mt-1 h-1.5 rounded-full bg-slate-700 overflow-hidden">
-                      <div className="h-full rounded-full" style={{ width: `${Math.max(3, (c.connections / max) * 100)}%`, background: 'linear-gradient(90deg,#3b82f6,#22d3ee)' }} />
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-700">
+                      <div className="h-full rounded-full bg-amber-400" style={{ width: `${Math.max(3, (c.blocked / maxBlocked) * 100)}%` }} />
                     </div>
                   </li>
                 ))}
               </ul>
+            )}
+          </div>
+          {threats.length > 0 && (
+            <div className="shrink-0 rounded-xl border border-red-500/40 bg-red-950/20 p-4">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-red-300">IPs em listas de ameaça</p>
+              <ul className="mt-2 space-y-1 text-base">
+                {threats.map((ip) => (
+                  <li key={ip.ip} className="flex justify-between gap-3">
+                    <span className="font-mono">
+                      <span className="mr-2 inline-block w-6">{flagEmoji(ip.country ?? '')}</span>
+                      {ip.ip}
+                    </span>
+                    <span className="tabular-nums text-slate-300">{fmt(ip.connections)}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
-            {threats.length > 0 && (
-              <div className="rounded-xl border border-red-500/40 bg-red-950/20 p-4">
-                <p className="text-[10px] uppercase tracking-[0.14em] text-red-300">IPs em listas de ameaça</p>
-                <ul className="mt-2 space-y-1 text-sm">
-                  {threats.map((ip) => (
-                    <li key={ip.ip} className="flex justify-between gap-2">
-                      <span className="font-mono">{ip.ip}</span>
-                      <span className="text-slate-300">
-                        {flagEmoji(ip.country ?? '')} {fmt(ip.connections)}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+          )}
+          <div className={`${panel} min-h-24 overflow-hidden p-4 xl:flex-1`}>
+            <p className={heading}>Últimos bloqueios</p>
+            {blocks.length === 0 ? (
+              <p className="mt-2 text-sm text-slate-400">Nenhum bloqueio nos eventos mais recentes.</p>
+            ) : (
+              <ul className="mt-2 space-y-1.5 text-base">
+                {blocks.map((b) => (
+                  <li key={b.key} className="brain-pop flex items-center gap-3">
+                    <span className="tabular-nums text-slate-400">{new Date(b.at).toLocaleTimeString('pt-BR')}</span>
+                    <span className="min-w-0 flex-1 truncate">
+                      <span className="mr-2">{flagEmoji(b.country)}</span>
+                      {countryName(b.country)}
+                    </span>
+                    {b.threat && <span className="text-xs font-semibold text-red-300">ameaça</span>}
+                  </li>
+                ))}
+              </ul>
             )}
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -667,14 +791,14 @@ export function ActivityClock({ vendor, refreshToken, unit = 'conexões' }: { ve
               </button>
             ))}
           </div>
-          <span className="text-[11px] text-[var(--fw-text-subtle)]">{data ? `${data.dataSource === 'database' ? 'banco' : 'memória'} · fuso do navegador` : 'carregando…'}</span>
+          <span className="text-[11px] text-[var(--fw-text-subtle)]">{data ? '' : 'carregando…'}</span>
         </div>
       </div>
       {error ? (
         <p className="mt-3 text-xs text-red-500">Não foi possível carregar a atividade por hora.</p>
       ) : (
-        <div className="mt-2 flex flex-wrap items-center gap-6">
-          <svg width={S} height={S} viewBox={`0 0 ${S} ${S}`} role="img" aria-label="Atividade por hora do dia" onMouseLeave={() => setHover(null)}>
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
+          <svg width={190} height={190} viewBox={`0 0 ${S} ${S}`} role="img" aria-label="Atividade por hora do dia" onMouseLeave={() => setHover(null)}>
             <defs>
               <linearGradient id="clockTotal" x1="0" y1="1" x2="0" y2="0">
                 <stop offset="0%" stopColor="#6366f1" />
@@ -712,7 +836,7 @@ export function ActivityClock({ vendor, refreshToken, unit = 'conexões' }: { ve
               {sum > 0 ? fmt(shown.total) : data ? 'sem dados' : 'carregando…'}
             </text>
           </svg>
-          <div className="min-w-48 flex-1 space-y-1.5 text-xs text-[var(--fw-text-body)]">
+          <div className="min-w-48 flex-1 space-y-1 text-xs text-[var(--fw-text-body)]">
             {sum > 0 ? (
               <>
                 <p>

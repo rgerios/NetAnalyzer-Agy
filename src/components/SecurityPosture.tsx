@@ -62,7 +62,7 @@ function ScoreRing({ score, grade }: { score: number; grade: PostureGrade }) {
       viewBox="0 0 100 100"
       className="w-28 h-28 shrink-0"
       role="img"
-      aria-label={`Score de postura ${score} de 100`}
+      aria-label={`Nota de segurança ${score} de 100`}
     >
       <circle cx="50" cy="50" r={radius} fill="none" stroke="var(--fw-border)" strokeWidth="9" />
       <circle
@@ -113,7 +113,7 @@ export function SecurityPosture({ vendor, overview, onNavigate }: SecurityPostur
       <div className="flex md:flex-col items-center md:items-start gap-4 md:w-44 shrink-0">
         <ScoreRing score={posture.score} grade={posture.grade} />
         <div>
-          <p className="text-[11px] uppercase tracking-wide text-[var(--fw-text-muted)]">Postura</p>
+          <p className="text-[11px] uppercase tracking-wide text-[var(--fw-text-muted)]">Nota de segurança</p>
           <p className="text-lg font-semibold" style={{ color: GRADE_COLOR[posture.grade] }}>
             {GRADE_LABEL[posture.grade]}
           </p>
