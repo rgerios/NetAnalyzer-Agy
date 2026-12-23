@@ -9,6 +9,7 @@ import {
   KeyRound,
   LogOut,
   Plus,
+  Presentation,
   Radar,
   ServerCog,
   ShieldAlert,
@@ -85,6 +86,7 @@ export function Sidebar({
     icon: typeof Activity;
     count?: number;
   }> = [
+    { id: 'executive', label: 'Resumo executivo', icon: Presentation },
     { id: 'today', label: 'Hoje', icon: Sun },
     {
       id: 'overview',

@@ -19,6 +19,9 @@ const UsersManagerModal = lazy(() =>
 const TodayView = lazy(() =>
   import('./components/TodayView.tsx').then((m) => ({ default: m.TodayView }))
 );
+const ExecutiveView = lazy(() =>
+  import('./components/ExecutiveView.tsx').then((m) => ({ default: m.ExecutiveView }))
+);
 const AiAnalystView = lazy(() =>
   import('./components/AiAnalystView.tsx').then((m) => ({ default: m.AiAnalystView }))
 );
@@ -442,6 +445,18 @@ function AppShell() {
                   onInvestigateSyslog={handleInvestigateSyslog}
                   onAnalyzeWithAi={handleAnalyzeEventWithAi}
                   openAlertConfigSignal={openAlertConfigSignal}
+                />
+              )}
+
+              {activeSection === 'executive' && (
+                <ExecutiveView
+                  vendors={auth.role === 'viewer' ? auth.vendors : ALL_VENDORS}
+                  refreshToken={refreshToken}
+                  canConfigure={auth.role !== 'viewer'}
+                  onOpen={(v, section) => {
+                    handleSelectVendor(v);
+                    setActiveSection(section);
+                  }}
                 />
               )}
 

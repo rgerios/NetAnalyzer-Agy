@@ -33,6 +33,7 @@ const GRADE_COLOR: Record<PostureGrade, string> = {
 };
 
 const SECTION_LABEL: Record<ActiveSection, string> = {
+  executive: 'Ver resumo',
   today: 'Ver o dia',
   overview: 'Ver alertas',
   syslogs: 'Ver logs',
