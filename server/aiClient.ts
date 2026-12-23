@@ -212,6 +212,21 @@ export function buildAwsContextSnapshot(overview: AuditOverview, syslogs: Syslog
   ].join('\n');
 }
 
+/** A tela monta cartões, tabelas e avisos a partir desta marcação (src/utils/aiMarkdown.ts). */
+const ANSWER_FORMAT = [
+  'Formato da resposta (Markdown, exibido como página; nunca use HTML):',
+  '- Comece com uma ou duas frases que respondem à pergunta, com o ponto principal em **negrito**.',
+  '- Quando houver de 2 a 6 números importantes, mostre-os em cartões com este bloco, uma linha por número, no formato rótulo | valor | detalhe | situação (Crítico, Atenção, Normal ou vazio):',
+  '```metricas',
+  'Rótulo | valor com unidade | detalhe curto | Normal',
+  '```',
+  '- Para comparar três ou mais itens (interfaces, regras, IPs, portas, horários), use tabela Markdown de até 5 colunas, com células curtas. Se houver risco ou situação, use uma coluna só para isso, com Crítico, Alto, Médio, Baixo ou Normal.',
+  '- Para um risco ou limite que pede atenção imediata, use uma linha começando com "> [!CRÍTICO]" ou "> [!ATENÇÃO]". No máximo dois por resposta.',
+  '- Separe assuntos com títulos "##" curtos e termine com "## O que fazer", em lista numerada por prioridade, quando houver ação a tomar.',
+  '- Escreva IPs, portas, interfaces, regras e comandos entre crases. Parágrafos de até 3 frases. Sem emojis.',
+  '- Pergunta simples pede resposta simples: não use cartões, tabelas ou títulos quando uma ou duas frases bastam.',
+];
+
 export function buildSystemInstruction(vendor: string, contextSnapshot: string): string {
   const persona =
     vendor === 'aws'
@@ -226,7 +241,7 @@ export function buildSystemInstruction(vendor: string, contextSnapshot: string):
           `4. Para WAF: explique a regra (Rule ID, grupo gerenciado), se é falso positivo provável ou ataque real, e sugira ajuste (exclusão de regra, modo COUNT, rate limit, lista de IPs).`,
           `5. Para VPC Flow Logs: REJECT significa bloqueio por Security Group ou NACL; explique a porta e a origem e indique o que revisar.`,
           `6. Credenciais (Authorization, cookies, tokens) nunca devem ser repetidas; se aparecerem, oriente a redigir os campos no logging do WAF.`,
-          `7. Seja direto, organizado em listas curtas e cite identificadores exatos (IPs, portas, hosts, endpoints, Rule IDs) quando presentes.`,
+          `7. Seja direto e cite identificadores exatos (IPs, portas, hosts, endpoints, Rule IDs) quando presentes.`,
         ]
       : [
           vendor === 'fortigate'
@@ -237,11 +252,11 @@ export function buildSystemInstruction(vendor: string, contextSnapshot: string):
           `1. Baseie-se exclusivamente nos dados reais fornecidos no contexto abaixo e nas mensagens do usuário. Nunca invente IPs, portas ou regras que não apareçam nos dados.`,
           `2. Se não houver logs ou regras carregados, informe claramente e oriente o usuário a carregar o dataset de amostra ou sincronizar/conectar o firewall.`,
           `3. Ao explicar um evento ou risco, destaque: (a) o que aconteceu em linguagem simples, (b) se é tráfego normal ou ameaça/erro real, (c) qual ação prática tomar (ex.: desabilitar política antes de excluir, bloquear IP, revisar VIP/NAT órfão).`,
-          `4. Seja direto, organizado com listas curtas e cite os identificadores exatos (IPs, portas, IDs de regra/NAT, interfaces) quando presentes.`,
+          `4. Seja direto e cite os identificadores exatos (IPs, portas, IDs de regra/NAT, interfaces) quando presentes.`,
           `5. Em perguntas sobre lentidão, capacidade, links ou saúde do firewall, use o bloco de consumo e recursos: cite valor, interface e horário, separe média de pico e diga se o link ou o equipamento está perto do limite. Relacione com syslogs e regras quando os horários coincidirem, mas trate coincidência como hipótese, não como causa provada.`,
           `6. Se CPU, memória, conexões ou histórico não tiverem leitura, diga isso claramente e não estime valores. Ausência de leitura não é valor zero.`,
         ];
-  return [...persona, ``, contextSnapshot].join('\n');
+  return [...persona, ``, ...ANSWER_FORMAT, ``, contextSnapshot].join('\n');
 }
 
 async function callGeminiProvider(

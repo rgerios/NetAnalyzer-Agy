@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Check,
+  Copy,
   KeyRound,
   RotateCcw,
   Send,
@@ -15,6 +16,7 @@ import type {
   AuditOverview,
   FirewallVendor,
 } from '../types.ts';
+import { AiAnswer } from './AiAnswer.tsx';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { VENDOR_THEMES } from '../utils/vendorTheme.ts';
 
@@ -85,6 +87,8 @@ export function AiAnalystView({
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
 
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const threadRef = useRef<HTMLDivElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
 
   const quickPrompts =
@@ -129,7 +133,15 @@ export function AiAnalystView({
   useEffect(() => {
     // Sem conversa não há para onde rolar: a página abriria já abaixo do título
     if (messages.length === 0 && !sending) return;
-    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const last = messages[messages.length - 1];
+    const box = threadRef.current;
+    // Resposta pronta: mostra a partir da pergunta, para a leitura começar do início
+    const question = last?.role === 'assistant' ? box?.querySelector<HTMLElement>(`[data-msg="${messages[messages.length - 2]?.id}"]`) : null;
+    if (box && question) {
+      box.scrollTo({ top: box.scrollTop + question.getBoundingClientRect().top - box.getBoundingClientRect().top - 12 });
+      return;
+    }
+    threadEndRef.current?.scrollIntoView({ block: 'nearest' });
   }, [messages, sending]);
 
   useEffect(() => {
@@ -292,6 +304,16 @@ export function AiAnalystView({
     }
   };
 
+  const copyAnswer = async (msg: AiChatMessage) => {
+    try {
+      await navigator.clipboard.writeText(msg.content);
+      setCopiedId(msg.id);
+      setTimeout(() => setCopiedId((id) => (id === msg.id ? null : id)), 2000);
+    } catch {
+      setChatError('O navegador não permitiu copiar. Selecione o texto e copie manualmente.');
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -334,7 +356,7 @@ export function AiAnalystView({
           )}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-[var(--fw-bg)]/60">
+        <div ref={threadRef} className="flex-1 overflow-y-auto p-5 space-y-4 bg-[var(--fw-bg)]/60">
           {messages.length === 0 ? (
             <div className="max-w-2xl mx-auto py-8 space-y-5">
               <div>
@@ -368,18 +390,19 @@ export function AiAnalystView({
             messages.map((msg) => (
               <div
                 key={msg.id}
+                data-msg={msg.id}
                 className={`flex flex-col ${
                   msg.role === 'user' ? 'items-end' : 'items-start'
                 }`}
               >
                 <div
-                  className={`max-w-[85%] rounded-lg px-4 py-3 text-xs leading-relaxed border ${
+                  className={`rounded-lg border ${
                     msg.role === 'user'
-                      ? 'bg-[var(--fw-surface-alt)] border-[var(--fw-border-strong)] text-[var(--fw-heading)]'
-                      : 'bg-white border-[var(--fw-border)] text-[var(--fw-text)]'
+                      ? 'max-w-[85%] px-4 py-3 text-sm leading-relaxed bg-[var(--fw-surface-alt)] border-[var(--fw-border-strong)] text-[var(--fw-heading)]'
+                      : 'w-full px-4 sm:px-5 py-4 bg-white border-[var(--fw-border)] text-[var(--fw-text)]'
                   }`}
                 >
-                  <p className="whitespace-pre-wrap">{msg.content}</p>
+                  {msg.role === 'user' ? <p className="whitespace-pre-wrap break-words">{msg.content}</p> : <AiAnswer text={msg.content} />}
                 </div>
                 <span className="text-[11px] text-[var(--fw-text-subtle)] mt-1 font-mono tabular-nums">
                   {msg.role === 'user' ? 'Você' : msg.model || 'Assistente'} ·{' '}
@@ -387,6 +410,12 @@ export function AiAnalystView({
                     hour: '2-digit',
                     minute: '2-digit',
                   })}
+                  {msg.role === 'assistant' && (
+                    <button type="button" onClick={() => void copyAnswer(msg)} className="ml-3 inline-flex items-center gap-1 font-sans text-xs text-[var(--fw-text-muted)] hover:text-[var(--fw-heading)]">
+                      {copiedId === msg.id ? <Check className="w-3 h-3" aria-hidden="true" /> : <Copy className="w-3 h-3" aria-hidden="true" />}
+                      {copiedId === msg.id ? 'Copiado' : 'Copiar texto'}
+                    </button>
+                  )}
                 </span>
               </div>
             ))
@@ -395,7 +424,7 @@ export function AiAnalystView({
           {sending && (
             <div className="flex items-start">
               <div className="bg-white border border-[var(--fw-border)] rounded-lg px-4 py-3 text-xs text-[var(--fw-text-muted)]">
-                Analisando logs e políticas do {theme.label}...
+                Analisando os dados do {theme.label}…
               </div>
             </div>
           )}
