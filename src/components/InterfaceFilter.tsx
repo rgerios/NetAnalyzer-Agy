@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ChevronDown, Search, X } from 'lucide-react';
-import { matchInterfaceNames, type InterfaceOption } from '../utils/interfaceFilter.ts';
+import { describeInterface, matchInterfaceNames, type InterfaceOption } from '../utils/interfaceFilter.ts';
 
 interface Props {
   options: InterfaceOption[];
@@ -16,7 +16,7 @@ export function InterfaceFilter({ options, selected, colors, onChange }: Props) 
 
   const exact = matchInterfaceNames(text, options);
   const terms = text.toLowerCase().split(/[\s,;]+/).filter(Boolean);
-  const visible = options.filter((o) => terms.length === 0 || terms.some((t) => `${o.name} ${o.zone}`.toLowerCase().includes(t)));
+  const visible = options.filter((o) => terms.length === 0 || terms.some((t) => `${o.name} ${o.zone} ${o.ip}`.toLowerCase().includes(t)));
   const zones = [...new Set(options.map((o) => o.zone).filter((z) => z && z !== '-'))].sort((a, b) => a.localeCompare(b));
   const toggle = (name: string) => onChange(selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name]);
   const btn = 'px-2.5 py-1 text-xs font-medium rounded-md border border-[var(--fw-border-strong)] bg-white text-[var(--fw-text-body)] hover:bg-[var(--fw-surface-alt)]';
@@ -72,7 +72,7 @@ export function InterfaceFilter({ options, selected, colors, onChange }: Props) 
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 aria-label="Nomes das interfaces"
-                placeholder="Digite, por exemplo: X1, X2, X25"
+                placeholder="Nome, zona ou IP. Ex.: X1, X2, X25"
                 className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-[var(--fw-border-strong)] rounded-md"
               />
             </div>
@@ -95,15 +95,16 @@ export function InterfaceFilter({ options, selected, colors, onChange }: Props) 
           )}
 
           {visible.length === 0 ? (
-            <p className="text-sm text-[var(--fw-text-muted)]">Nenhuma interface com esse nome ou zona.</p>
+            <p className="text-sm text-[var(--fw-text-muted)]">Nenhuma interface com esse nome, zona ou IP.</p>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-4 gap-y-1 max-h-60 overflow-y-auto">
               {visible.map((o) => (
-                <label key={o.name} className="flex items-center gap-2 py-1 text-sm text-[var(--fw-text-body)] cursor-pointer min-w-0">
-                  <input type="checkbox" checked={selected.includes(o.name)} onChange={() => toggle(o.name)} className="shrink-0 w-4 h-4 accent-[var(--fw-accent)]" />
-                  <span className="truncate" title={`${o.name} (${o.zone})`}>
+                <label key={o.name} className="flex items-start gap-2 py-1 text-sm text-[var(--fw-text-body)] cursor-pointer min-w-0">
+                  <input type="checkbox" checked={selected.includes(o.name)} onChange={() => toggle(o.name)} className="shrink-0 w-4 h-4 mt-0.5 accent-[var(--fw-accent)]" />
+                  <span className="min-w-0" title={describeInterface(o.name, o.zone, o.ip)}>
                     <span className="font-medium text-[var(--fw-heading)]">{o.name}</span>{' '}
                     <span className="text-xs text-[var(--fw-text-muted)]">{o.zone}</span>
+                    {o.ip && <span className="block text-xs font-mono text-[var(--fw-text-muted)] truncate">{o.ip}</span>}
                   </span>
                 </label>
               ))}

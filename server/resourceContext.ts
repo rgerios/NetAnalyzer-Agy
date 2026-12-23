@@ -112,7 +112,7 @@ export function buildResourceContext(live: LiveTelemetryStatus, interfaces: Inte
       const speed = i?.linkSpeedMbps ?? 0;
       const use = speed > 0 ? ` | pico = ${one((Math.max(x.rxPeakMbps, x.txPeakMbps) / speed) * 100)}% do link de ${speed} Mbps` : '';
       lines.push(
-        `- ${x.name}${i ? ` (${i.zone})` : ''}: entrada ${one(x.rxAvgMbps)}/${one(x.rxPeakMbps)} | saída ${one(x.txAvgMbps)}/${one(x.txPeakMbps)} | volume estimado ${one((x.rxBytes + x.txBytes) / 1e9)} GB${use}`
+        `- ${x.name}${i ? ` (${i.zone}${i.ip && i.ip !== '-' && !i.ip.startsWith('0.0.0.0') ? `, ${i.ip}` : ''})` : ''}: entrada ${one(x.rxAvgMbps)}/${one(x.rxPeakMbps)} | saída ${one(x.txAvgMbps)}/${one(x.txPeakMbps)} | volume estimado ${one((x.rxBytes + x.txBytes) / 1e9)} GB${use}`
       );
     }
     if (u.list.length > MAX_INTERFACES) lines.push(`- (mais ${u.list.length - MAX_INTERFACES} interfaces com consumo menor)`);

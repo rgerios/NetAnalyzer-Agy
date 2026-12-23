@@ -23,7 +23,7 @@ function report(over: Partial<ResourcesReport> = {}): ResourcesReport {
     vendor: 'sonicwall', siteName: 'Matriz São José', model: 'NSa 5800', hours, toMs, samples: series(1), bucketSeconds: step, usageBucketSeconds: 43_200,
     filter: names, charted: names, idle: ['X12'], snmpMissing: false,
     interfaces: names.map((name, i) => ({
-      name, zone: 'WAN', rxAvgMbps: 450 / (i + 1), txAvgMbps: 150, rxPeakMbps: 1200, txPeakMbps: 300, rxBytes: 148e12 / (i + 1), txBytes: 60e12,
+      name, zone: 'WAN', ip: i === 2 ? '' : `200.1.${i}.1`, rxAvgMbps: 450 / (i + 1), txAvgMbps: 150, rxPeakMbps: 1200, txPeakMbps: 300, rxBytes: 148e12 / (i + 1), txBytes: 60e12,
       points: series(i + 1).filter((_, n) => n % 6 === 0).map((s): [number, number] => [Date.parse(s.ts), (s.rxMbps ?? 0) + (s.txMbps ?? 0)]),
     })),
     details: names.map((name, i) => ({ name, samples: series(i + 1), bucketSeconds: step })),
@@ -34,7 +34,7 @@ function report(over: Partial<ResourcesReport> = {}): ResourcesReport {
 it('relatório de consumo traz o filtro, o total e um gráfico por interface', async () => {
   const doc = await buildResourcesPdf(report(), null);
   const raw = doc.output();
-  for (const s of ['Interfaces neste relat', 'X1 \\(WAN\\)', 'X25 \\(WAN\\)', 'Total', 'CPU e mem']) assert.ok(raw.includes(s), s);
+  for (const s of ['Interfaces neste relat', 'X1 \\(WAN, 200.1.0.1\\)', 'X25 \\(WAN\\)', 'Total', 'CPU e mem']) assert.ok(raw.includes(s), s);
   assert.ok(!raw.includes('NaN'));
   if (process.env.PDF_OUT) writeFileSync(process.env.PDF_OUT, Buffer.from(doc.output('arraybuffer')));
 });

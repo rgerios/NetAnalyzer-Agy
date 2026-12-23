@@ -6,6 +6,7 @@ import type { AuditOverview, FirewallVendor, InterfaceUsage, LiveTelemetryStatus
 import { fillTimeline, type TimelineRow } from '../utils/metricTimeline.ts';
 import { downloadCsv } from '../utils/csv.ts';
 import type { ResourcesReport } from '../utils/exportResourcesPdf.ts';
+import { describeInterface, interfaceIp } from '../utils/interfaceFilter.ts';
 import { axisTicks, fmtBytes, fmtMbps, formatDateTime, formatTick, RANGES } from '../utils/resourceFormat.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { AXIS_TICK, ChartTip, ChipLegend, GRAD, nfBr, SeriesDefs, strokeFor, type TipRow } from './chartKit.tsx';
@@ -231,9 +232,11 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
 
   const allUsage = usage?.list ?? [];
   const list = filter.length > 0 ? allUsage.filter((u) => filter.includes(u.name)) : allUsage;
+  const ipOf = (name: string) => interfaceIp(byName.get(name)?.ip);
+  const describe = (name: string) => describeInterface(name, byName.get(name)?.zone, ipOf(name));
   const options = [...new Set([...interfaces.map((i) => i.name), ...allUsage.map((u) => u.name), ...filter])]
     .sort(byNatural)
-    .map((name) => ({ name, zone: byName.get(name)?.zone ?? '-' }));
+    .map((name) => ({ name, zone: byName.get(name)?.zone ?? '-', ip: ipOf(name) }));
   const changeFilter = (names: string[]) => {
     const next = [...new Set(names)].sort(byNatural);
     setFilter(next);
@@ -306,9 +309,9 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
           bucketSeconds: resources.bucketSeconds,
           usageBucketSeconds: usage.bucketSeconds,
           filter,
-          interfaces: list.map((u) => ({ ...u, zone: byName.get(u.name)?.zone ?? '-' })),
+          interfaces: list.map((u) => ({ ...u, zone: byName.get(u.name)?.zone ?? '-', ip: ipOf(u.name) })),
           charted: compared.map((u) => u.name),
-          idle,
+          idle: idle.map((n) => describeInterface(n, undefined, ipOf(n))),
           details,
           snmpMissing: vendor === 'sonicwall' && !live?.snmpEnabled,
         },
@@ -325,8 +328,8 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
   const exportCsv = () =>
     downloadCsv(
       `${fileBase}.csv`,
-      ['Interface', 'Zona', 'Entrada média (Mbps)', 'Saída média (Mbps)', 'Entrada pico (Mbps)', 'Saída pico (Mbps)', 'Entrada (bytes)', 'Saída (bytes)', 'Total (bytes)'],
-      list.map((u) => [u.name, byName.get(u.name)?.zone ?? '', u.rxAvgMbps, u.txAvgMbps, u.rxPeakMbps, u.txPeakMbps, u.rxBytes, u.txBytes, u.rxBytes + u.txBytes])
+      ['Interface', 'IP', 'Zona', 'Entrada média (Mbps)', 'Saída média (Mbps)', 'Entrada pico (Mbps)', 'Saída pico (Mbps)', 'Entrada (bytes)', 'Saída (bytes)', 'Total (bytes)'],
+      list.map((u) => [u.name, ipOf(u.name), byName.get(u.name)?.zone ?? '', u.rxAvgMbps, u.txAvgMbps, u.rxPeakMbps, u.txPeakMbps, u.rxBytes, u.txBytes, u.rxBytes + u.txBytes])
     );
 
   const noLoadText =
@@ -426,7 +429,7 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
                 {comparing
                   ? `${compared.map((u) => u.name).join(', ') || filter.join(', ')} (entrada + saída)`
                   : band?.iface
-                    ? `${band.iface}${byName.get(band.iface)?.zone ? ` (${byName.get(band.iface)?.zone})` : ''}`
+                    ? describe(band.iface)
                     : 'todas as WAN'}
               </h3>
               {focus && filter.length !== 1 && (
@@ -438,7 +441,7 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
             {comparing ? (
               compared.length > 0 && usage ? (
                 <>
-                  <ChipLegend items={compared.map((u) => ({ color: colors.get(u.name) ?? LINE_COLORS[0], label: u.name }))} />
+                  <ChipLegend items={compared.map((u) => ({ color: colors.get(u.name) ?? LINE_COLORS[0], label: ipOf(u.name) ? `${u.name} · ${ipOf(u.name)}` : u.name }))} />
                   <CompareChart items={compared} colors={colors} hours={usage.hours} toMs={usage.toMs} bucketSeconds={usage.bucketSeconds} />
                   {list.length > compared.length && (
                     <p className="text-xs text-[var(--fw-text-muted)] mt-1">O gráfico mostra as {compared.length} que mais consumiram; a tabela mostra todas as escolhidas.</p>
@@ -490,6 +493,7 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
                         <tr key={u.name} onClick={() => pick(active ? '' : u.name)} className={`cursor-pointer border-b last:border-b-0 border-[var(--fw-border)] ${active ? 'bg-[var(--fw-surface-alt)]' : 'hover:bg-[var(--fw-surface-alt)]'}`}>
                           <td className="px-4 py-2.5">
                             <button type="button" aria-pressed={active} className="font-medium text-[var(--fw-heading)] text-left">{u.name}</button>
+                            {ipOf(u.name) && <span className="block text-xs font-mono text-[var(--fw-text-body)]">{ipOf(u.name)}</span>}
                             <span className="block text-xs text-[var(--fw-text-muted)]">
                               {i ? `${i.zone}${i.linkStatus === 'down' ? ' · link caído' : ''}` : 'não está mais no firewall'}
                             </span>
@@ -532,7 +536,7 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
             )}
             {usage && idle.length > 0 && (
               <p className="px-4 py-3 border-t border-[var(--fw-border)] text-xs text-[var(--fw-text-muted)]">
-                Sem tráfego no período: {idle.join(', ')}.
+                Sem tráfego no período: {idle.map((n) => describeInterface(n, undefined, ipOf(n))).join(', ')}.
               </p>
             )}
           </section>

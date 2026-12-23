@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import type { ReportBranding } from '../../shared/branding.ts';
 import type { FirewallVendor, InterfaceUsage, MetricPoint } from '../types.ts';
 import { l1, logoPng } from './exportExecutivePdf.ts';
+import { describeInterface } from './interfaceFilter.ts';
 import { fillTimeline } from './metricTimeline.ts';
 import { axisTicks, fmtBytes, fmtMbps, formatTick } from './resourceFormat.ts';
 import { VENDOR_THEMES } from './vendorTheme.ts';
@@ -18,7 +19,7 @@ export interface ResourcesReport {
   usageBucketSeconds: number;
   /** Interfaces escolhidas na tela; vazio = todas. */
   filter: string[];
-  interfaces: Array<InterfaceUsage & { zone: string }>;
+  interfaces: Array<InterfaceUsage & { zone: string; ip: string }>;
   /** Interfaces desenhadas no gráfico comparativo. */
   charted: string[];
   idle: string[];
@@ -201,8 +202,8 @@ export async function buildResourcesPdf(r: ResourcesReport, branding: ReportBran
   } else {
     const sum = (k: 'rxAvgMbps' | 'txAvgMbps' | 'rxBytes' | 'txBytes') => r.interfaces.reduce((s, u) => s + u[k], 0);
     table(
-      ['Interface', 'Zona', 'Entrada média', 'Saída média', 'Entrada pico', 'Saída pico', 'Volume entrada', 'Volume saída'],
-      r.interfaces.map((u) => [u.name, u.zone, fmtMbps(u.rxAvgMbps), fmtMbps(u.txAvgMbps), fmtMbps(u.rxPeakMbps), fmtMbps(u.txPeakMbps), fmtBytes(u.rxBytes), fmtBytes(u.txBytes)]),
+      ['Interface e IP', 'Zona', 'Entrada média', 'Saída média', 'Entrada pico', 'Saída pico', 'Volume entrada', 'Volume saída'],
+      r.interfaces.map((u) => [u.ip ? `${u.name}\n${u.ip}` : u.name, u.zone, fmtMbps(u.rxAvgMbps), fmtMbps(u.txAvgMbps), fmtMbps(u.rxPeakMbps), fmtMbps(u.txPeakMbps), fmtBytes(u.rxBytes), fmtBytes(u.txBytes)]),
       {
         left: 2,
         // Só com filtro: somar todas contaria o mesmo tráfego na entrada de uma interface e na saída de outra
@@ -227,7 +228,7 @@ export async function buildResourcesPdf(r: ResourcesReport, branding: ReportBran
     chart(
       r.filter.length > 0 ? 'Banda das interfaces escolhidas' : 'Interfaces com maior consumo',
       compared.map((u, i) => ({
-        label: u.name,
+        label: u.ip ? `${u.name} (${u.ip})` : u.name,
         color: COLORS[i % COLORS.length],
         points: u.points.flatMap(([t, v], n): Array<[number, number | null]> => (n > 0 && t - u.points[n - 1][0] > gapMs ? [[t - 1, null], [t, v]] : [[t, v]])),
       })),
@@ -239,11 +240,11 @@ export async function buildResourcesPdf(r: ResourcesReport, branding: ReportBran
   // Detalhe de cada interface escolhida
   for (const d of r.details) {
     const rows = fillTimeline(d.samples, d.bucketSeconds);
-    const zone = byName.get(d.name)?.zone;
+    const info = byName.get(d.name);
     const rx = summary(d.samples, 'rxMbps', 'rxPeakMbps', fmtMbps);
     const tx = summary(d.samples, 'txMbps', 'txPeakMbps', fmtMbps);
     chart(
-      `${d.name}${zone && zone !== '-' ? ` (${zone})` : ''}`,
+      describeInterface(d.name, info?.zone, info?.ip),
       [
         { label: 'Entrada', color: IN, points: rows.map((p) => [p.t, p.rx]) },
         { label: 'Saída', color: OUT, points: rows.map((p) => [p.t, p.tx]) },
