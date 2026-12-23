@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import pg from 'pg';
 import { buildSyslogSearchText, decodeSyslogCursor, PostgresStore, SYSLOG_COUNT_CAP, SyslogSearchTimeoutError } from '../server/database.ts';
-import { bucketMetrics } from '../server/liveTelemetry.ts';
+import { bucketInterfaces, bucketMetrics, summarizeInterfaces } from '../server/liveTelemetry.ts';
 import type { SyslogEvent } from '../server/types.ts';
 
 /**
@@ -90,6 +90,11 @@ describe('contadores de syslog no PostgreSQL', { skip: !URL }, () => {
     for (const iface of [null, 'X1']) {
       assert.deepEqual(await store.loadMetricSeries(SITE, new Date(t0).toISOString(), 300, iface), bucketMetrics(samples, 300, iface));
     }
+    const { rows, times } = await store.loadInterfaceBuckets(SITE, new Date(t0).toISOString(), 300);
+    assert.deepEqual(rows, bucketInterfaces(samples, 300));
+    assert.deepEqual(times, [t0 + 5 * 60_000, t0 + 30 * 60_000]);
+    const usage = summarizeInterfaces(rows, times, 300);
+    assert.deepEqual(usage.map((u) => [u.name, u.rxAvgMbps, u.rxPeakMbps, u.rxBytes]), [['X2', 25, 50, 1_875_000_000], ['X1', 15, 30, 1_125_000_000]]);
     await store.deleteMetrics(SITE);
   });
 

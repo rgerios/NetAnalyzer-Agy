@@ -109,6 +109,7 @@ export function TopBar({
     waf: 'WAF Logs Insight',
     rules: 'Regras Sem Uso',
     nats: vendor === 'fortigate' ? 'VIPs & NAT Sem Uso' : 'NATs Sem Uso',
+    resources: 'Consumo e recursos',
     'config-history': 'Histórico de configuração',
     reports: 'Relatórios',
     ai: 'Análise com IA',

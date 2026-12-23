@@ -62,7 +62,7 @@ import { parseAwsObject } from './awsParsers.ts';
 import { createAwsSampleDataset } from './awsSampleData.ts';
 import { createSampleDataset } from './sampleData.ts';
 import { AlertEventBuffer, BOTNET_WINDOW_MS } from './alertBuffer.ts';
-import { applyLiveReading, bucketMetrics, LiveSiteTelemetry, metricBucketSeconds, sampleFromReading } from './liveTelemetry.ts';
+import { applyLiveReading, bucketInterfaces, bucketMetrics, summarizeInterfaces, usageBucketSeconds, LiveSiteTelemetry, metricBucketSeconds, sampleFromReading } from './liveTelemetry.ts';
 import { readSonicWallSnmp, type SnmpParams } from './snmpClient.ts';
 import { createConfigHistory } from './configHistory.ts';
 import { fetchSonicOsAudit, fetchSonicOsInterfaceCounters, wasApiPasswordExpired } from './sonicosClient.ts';
@@ -109,6 +109,8 @@ const MAX_CONFIG_CHANGES = 50;
 const POLICY_FORMAT = 2;
 /** Sem banco: 7 dias de uma amostra por minuto seria pesado no arquivo; guarda cerca de 1,5 dia. */
 const MAX_LOCAL_METRICS = 2016;
+/** Folga sobre os 30 dias do maior gráfico, para o mês aparecer sempre inteiro. */
+const METRIC_RETENTION_DAYS = 35;
 
 const EMPTY_TELEMETRY: TelemetrySnapshot = {
   interfaces: [],
@@ -670,7 +672,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     }
     if (usePg) {
       await pgStore
-        .purgeMetrics(new Date(Date.now() - 30 * 24 * HOUR_MS).toISOString())
+        .purgeMetrics(new Date(Date.now() - METRIC_RETENTION_DAYS * 24 * HOUR_MS).toISOString())
         .catch(() => undefined);
       await refreshStoreSize();
     }
@@ -1510,6 +1512,15 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       activeConnections: site.appliance.activeConnections ?? null,
       wanRxMbps: known ? rx : null,
       wanTxMbps: known ? tx : null,
+      ...(hasBaseline
+        ? {
+            ifaces: Object.fromEntries(
+              (site.telemetry?.interfaces || [])
+                .filter((i) => i.rxMbps > 0 || i.txMbps > 0)
+                .map((i) => [i.name, [i.rxMbps, i.txMbps] as [number, number]])
+            ),
+          }
+        : {}),
     };
     await storeMetric(site, sample);
   }
@@ -2243,6 +2254,24 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         ? await pgStore.loadMetricSeries(site.id, sinceIso, bucketSeconds, iface)
         : bucketMetrics((site.metrics || []).filter((m) => m.ts >= sinceIso), bucketSeconds, iface);
       res.json({ hours, bucketSeconds, samples, live: liveStatus(site, iface), sync: toSyncStatus(site) });
+    })
+  );
+
+  router.get(
+    '/metrics/interfaces',
+    asyncRoute(async (req, res) => {
+      const site = siteFor(req);
+      const hours = Math.min(720, Math.max(1, Number(req.query.hours) || 24));
+      const bucketSeconds = usageBucketSeconds(hours);
+      const sinceIso = new Date(Date.now() - hours * HOUR_MS).toISOString();
+      const load = async () => {
+        if (usePg) return pgStore.loadInterfaceBuckets(site.id, sinceIso, bucketSeconds);
+        const samples = (site.metrics || []).filter((m) => m.ts >= sinceIso && m.ifaces);
+        const at = (iso: string) => Math.floor(Date.parse(iso) / 1000 / bucketSeconds) * bucketSeconds * 1000;
+        return { rows: bucketInterfaces(samples, bucketSeconds), times: [...new Set(samples.map((m) => at(m.ts)))] };
+      };
+      const { rows, times } = await load();
+      res.json({ hours, bucketSeconds, interfaces: summarizeInterfaces(rows, times, bucketSeconds) });
     })
   );
 

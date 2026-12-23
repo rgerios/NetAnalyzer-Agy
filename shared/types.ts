@@ -14,6 +14,7 @@ export type ActiveSection =
   | 'rules'
   | 'nats'
   | 'config-history'
+  | 'resources'
   | 'reports'
   | 'ai'
   | 'troubleshooting'
@@ -324,6 +325,23 @@ export interface MetricPoint {
   txMbps: number | null;
   rxPeakMbps: number | null;
   txPeakMbps: number | null;
+  cpuPeakPercent: number | null;
+  memoryPeakPercent: number | null;
+  connectionsPeak: number | null;
+}
+
+/** Consumo de uma interface num período. */
+export interface InterfaceUsage {
+  name: string;
+  rxAvgMbps: number;
+  txAvgMbps: number;
+  rxPeakMbps: number;
+  txPeakMbps: number;
+  /** Volume estimado pela média de cada intervalo medido. */
+  rxBytes: number;
+  txBytes: number;
+  /** [instante em ms, entrada + saída em Mbps], em ordem de tempo. */
+  points: Array<[number, number]>;
 }
 
 export interface SnmpConfigPublic {

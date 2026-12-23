@@ -16,6 +16,7 @@ import { extractDestinationHints } from '../shared/destinations.ts';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Pool, type PoolClient } from 'pg';
+import type { InterfaceBucket } from './liveTelemetry.ts';
 import type {
   AiProviderSettings,
   AlertRecord,
@@ -2200,11 +2201,35 @@ export class PostgresStore {
            FROM metrics WHERE site_id = $1 AND ts >= $2
        )
        SELECT t AS ts, avg(cpu) AS "cpuPercent", avg(mem) AS "memoryPercent", avg(conn) AS "activeConnections",
-              avg(rx) AS "rxMbps", avg(tx) AS "txMbps", max(rx) AS "rxPeakMbps", max(tx) AS "txPeakMbps"
+              avg(rx) AS "rxMbps", avg(tx) AS "txMbps", max(rx) AS "rxPeakMbps", max(tx) AS "txPeakMbps",
+              max(cpu) AS "cpuPeakPercent", max(mem) AS "memoryPeakPercent", max(conn) AS "connectionsPeak"
          FROM s GROUP BY t ORDER BY t`,
       [siteId, sinceIso, bucketSec, iface]
     );
     return res.rows.map((r) => ({ ...r, ts: r.ts.toISOString() }));
+  }
+
+  /** Banda de todas as interfaces, agrupada em intervalos. `times` = intervalos em que houve leitura. */
+  async loadInterfaceBuckets(
+    siteId: string,
+    sinceIso: string,
+    bucketSec: number
+  ): Promise<{ rows: InterfaceBucket[]; times: number[] }> {
+    const res = await this.getPool().query<InterfaceBucket & { name: string | null }>(
+      `WITH s AS (
+         SELECT (floor(extract(epoch FROM ts) / $3::int) * $3::int * 1000)::float8 AS t, payload_json->'ifaces' AS f
+           FROM metrics WHERE site_id = $1 AND ts >= $2 AND payload_json ? 'ifaces'
+       ), n AS (SELECT t, count(*) AS n FROM s GROUP BY t),
+       i AS (
+         SELECT s.t, e.key AS name, sum((e.value->>0)::float8) AS rx, sum((e.value->>1)::float8) AS tx,
+                max((e.value->>0)::float8) AS rxp, max((e.value->>1)::float8) AS txp
+           FROM s, jsonb_each(s.f) e GROUP BY 1, 2
+       )
+       SELECT n.t, i.name, i.rx / n.n AS rx, i.tx / n.n AS tx, i.rxp AS "rxPeak", i.txp AS "txPeak"
+         FROM n LEFT JOIN i ON i.t = n.t ORDER BY n.t, i.name COLLATE "C"`,
+      [siteId, sinceIso, bucketSec]
+    );
+    return { rows: res.rows.filter((r) => r.name !== null), times: [...new Set(res.rows.map((r) => r.t))] };
   }
 
   async deleteMetrics(siteId: string): Promise<void> {

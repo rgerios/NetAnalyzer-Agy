@@ -61,6 +61,9 @@ const SyslogView = lazy(() =>
 const UnusedNatsView = lazy(() =>
   import('./components/UnusedNatsView.tsx').then((m) => ({ default: m.UnusedNatsView }))
 );
+const ResourcesView = lazy(() =>
+  import('./components/ResourcesView.tsx').then((m) => ({ default: m.ResourcesView }))
+);
 const ConfigHistoryView = lazy(() =>
   import('./components/ConfigHistoryView.tsx').then((m) => ({ default: m.ConfigHistoryView }))
 );
@@ -290,7 +293,7 @@ function AppShell() {
       setActiveSection('overview');
     }
     // O ambiente AWS usa telas próprias por recurso (ALB/VPC/WAF) e não tem regras/NATs de borda
-    if (nextVendor === 'aws' && (activeSection === 'rules' || activeSection === 'nats' || activeSection === 'syslogs')) {
+    if (nextVendor === 'aws' && (activeSection === 'rules' || activeSection === 'nats' || activeSection === 'syslogs' || activeSection === 'resources')) {
       setActiveSection('overview');
     }
     if (nextVendor !== 'sonicwall' && activeSection === 'config-history') setActiveSection('overview');
@@ -537,6 +540,16 @@ function AppShell() {
                 <UnusedRulesView
                   vendor={activeVendor}
                   refreshToken={refreshToken}
+                  onGoToConnect={() => setActiveSection('connect')}
+                />
+              )}
+
+              {activeSection === 'resources' && activeVendor !== 'aws' && overview && (
+                <ResourcesView
+                  key={`${activeVendor}:${overview.activeSite.id}`}
+                  vendor={activeVendor}
+                  overview={overview}
+                  readOnly={auth.role === 'viewer'}
                   onGoToConnect={() => setActiveSection('connect')}
                 />
               )}

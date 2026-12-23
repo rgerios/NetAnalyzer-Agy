@@ -1,5 +1,5 @@
 import type { FirewallSiteRecord } from './types.ts';
-import type { MetricPoint, MetricSample } from '../shared/types.ts';
+import type { InterfaceUsage, MetricPoint, MetricSample } from '../shared/types.ts';
 import type { SnmpReading } from './snmpClient.ts';
 
 export interface CounterReading {
@@ -208,5 +208,70 @@ export function bucketMetrics(samples: MetricSample[], bucketSec: number, iface:
       txMbps: averageOf(g.map((s) => band(s, 1))),
       rxPeakMbps: max(g.map((s) => band(s, 0))),
       txPeakMbps: max(g.map((s) => band(s, 1))),
+      cpuPeakPercent: max(g.map((s) => s.cpuPercent)),
+      memoryPeakPercent: max(g.map((s) => s.memoryPercent)),
+      connectionsPeak: max(g.map((s) => s.activeConnections)),
     }));
+}
+
+export interface InterfaceBucket {
+  t: number;
+  name: string;
+  rx: number;
+  tx: number;
+  rxPeak: number;
+  txPeak: number;
+}
+
+/** Intervalo do resumo por interface: perto de 60 pontos, e nunca menor que o ritmo de coleta. */
+export const usageBucketSeconds = (hours: number): number => Math.max(300, hours * 60);
+
+/** Mesma conta do banco (`loadInterfaceBuckets`): interface ausente numa amostra conta como zero. */
+export function bucketInterfaces(samples: MetricSample[], bucketSec: number): InterfaceBucket[] {
+  const groups = new Map<number, MetricSample[]>();
+  for (const s of samples) {
+    if (!s.ifaces) continue;
+    const t = Math.floor(Date.parse(s.ts) / 1000 / bucketSec) * bucketSec * 1000;
+    const g = groups.get(t);
+    if (g) g.push(s);
+    else groups.set(t, [s]);
+  }
+  return [...groups.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .flatMap(([t, g]) =>
+      [...new Set(g.flatMap((s) => Object.keys(s.ifaces ?? {})))].sort().map((name) => {
+        const rx = g.map((s) => s.ifaces?.[name]?.[0] ?? 0);
+        const tx = g.map((s) => s.ifaces?.[name]?.[1] ?? 0);
+        const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
+        return { t, name, rx: sum(rx) / g.length, tx: sum(tx) / g.length, rxPeak: Math.max(...rx), txPeak: Math.max(...tx) };
+      })
+    );
+}
+
+/** Junta os intervalos em um resumo por interface, da que mais consumiu para a que menos consumiu. */
+export function summarizeInterfaces(rows: InterfaceBucket[], times: number[], bucketSec: number): InterfaceUsage[] {
+  const byName = new Map<string, Map<number, InterfaceBucket>>();
+  for (const r of rows) {
+    const m = byName.get(r.name);
+    if (m) m.set(r.t, r);
+    else byName.set(r.name, new Map([[r.t, r]]));
+  }
+  const n = Math.max(1, times.length);
+  return [...byName.entries()]
+    .map(([name, m]) => {
+      const list = [...m.values()];
+      const rx = list.reduce((s, r) => s + r.rx, 0);
+      const tx = list.reduce((s, r) => s + r.tx, 0);
+      return {
+        name,
+        rxAvgMbps: round(rx / n),
+        txAvgMbps: round(tx / n),
+        rxPeakMbps: round(Math.max(...list.map((r) => r.rxPeak))),
+        txPeakMbps: round(Math.max(...list.map((r) => r.txPeak))),
+        rxBytes: Math.round((rx * bucketSec * 1e6) / 8),
+        txBytes: Math.round((tx * bucketSec * 1e6) / 8),
+        points: times.map((t): [number, number] => [t, round((m.get(t)?.rx ?? 0) + (m.get(t)?.tx ?? 0))]),
+      };
+    })
+    .sort((a, b) => b.rxBytes + b.txBytes - (a.rxBytes + a.txBytes));
 }

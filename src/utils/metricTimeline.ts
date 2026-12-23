@@ -4,6 +4,7 @@ export interface TimelineRow {
   t: number;
   cpu: number | null;
   mem: number | null;
+  conn: number | null;
   rx: number | null;
   tx: number | null;
 }
@@ -19,8 +20,8 @@ export function fillTimeline(samples: MetricPoint[], bucketSeconds: number): Tim
   for (const s of samples) {
     const t = Date.parse(s.ts);
     const prev = rows[rows.length - 1];
-    if (prev && t - prev.t > gapMs) rows.push({ t: prev.t + 1000, cpu: null, mem: null, rx: null, tx: null });
-    rows.push({ t, cpu: s.cpuPercent, mem: s.memoryPercent, rx: s.rxMbps, tx: s.txMbps });
+    if (prev && t - prev.t > gapMs) rows.push({ t: prev.t + 1000, cpu: null, mem: null, conn: null, rx: null, tx: null });
+    rows.push({ t, cpu: s.cpuPercent, mem: s.memoryPercent, conn: s.activeConnections, rx: s.rxMbps, tx: s.txMbps });
   }
   return rows;
 }

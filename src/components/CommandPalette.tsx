@@ -103,6 +103,9 @@ export function CommandPalette(props: CommandPaletteProps) {
       { id: 'go-destinations', label: 'Destinos (radar)', group: 'Ir para', icon: Radar, keywords: 'bolhas fqdn dominios internet trafego', run: go('destinations') },
       { id: 'go-rules', label: 'Regras Sem Uso', group: 'Ir para', icon: ShieldAlert, keywords: 'firewall politicas sombreadas', run: go('rules') },
       { id: 'go-nats', label: vendor === 'fortigate' ? 'NATs, VIPs e IP Pools Sem Uso' : 'NATs Sem Uso', group: 'Ir para', icon: ArrowLeftRight, keywords: 'nat vip', run: go('nats') },
+      ...(vendor !== 'aws'
+        ? [{ id: 'go-resources', label: 'Consumo e recursos', group: 'Ir para', icon: Activity, keywords: 'banda interface cpu memoria conexoes link trafego', run: go('resources') } as Command]
+        : []),
       ...(vendor === 'sonicwall'
         ? [{ id: 'go-config-history', label: 'Histórico de configuração', group: 'Ir para', icon: ServerCog, keywords: 'backup snapshot config mudancas comparar diff dia', run: go('config-history') } as Command]
         : []),

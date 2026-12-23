@@ -1,8 +1,11 @@
+import { useEffect, useState } from 'react';
 import {
   Activity,
   ArrowLeftRight,
   Bot,
   Building2,
+  ChevronDown,
+  Gauge,
   Eye,
   FileBarChart2,
   FileTerminal,
@@ -50,6 +53,33 @@ interface SidebarProps {
   mobileOpen?: boolean;
 }
 
+interface NavItem {
+  id: ActiveSection;
+  label: string;
+  icon: typeof Activity;
+  count?: number;
+}
+
+/** Menu agrupado pelo que se quer fazer; a ordem aqui é a ordem na tela. */
+const NAV_GROUPS: Array<{ id: string; label: string; items: ActiveSection[] }> = [
+  { id: 'panel', label: 'Painel', items: ['overview', 'today', 'executive'] },
+  { id: 'cloud', label: 'Serviços AWS', items: ['alb', 'vpcflow', 'waf'] },
+  { id: 'monitor', label: 'Monitoramento', items: ['resources', 'destinations', 'behavior'] },
+  { id: 'policy', label: 'Regras e configuração', items: ['rules', 'nats', 'config-history'] },
+  { id: 'investigate', label: 'Investigação', items: ['syslogs', 'troubleshooting', 'pcap', 'ai'] },
+  { id: 'manage', label: 'Gestão', items: ['reports', 'connect'] },
+];
+const NAV_CLOSED_KEY = 'fwaudit:nav-closed';
+
+function readClosedGroups(): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(NAV_CLOSED_KEY) ?? '[]');
+    return Array.isArray(v) ? v.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function Sidebar({
   vendor,
   onSelectVendor,
@@ -66,6 +96,22 @@ export function Sidebar({
   mobileOpen = false,
 }: SidebarProps) {
   const theme = VENDOR_THEMES[vendor];
+  const [closed, setClosed] = useState(readClosedGroups);
+  const setGroup = (id: string, close: boolean) =>
+    setClosed((prev) => {
+      const next = close ? [...new Set([...prev, id])] : prev.filter((g) => g !== id);
+      try {
+        localStorage.setItem(NAV_CLOSED_KEY, JSON.stringify(next));
+      } catch {
+        /* sem armazenamento: só não lembra a escolha */
+      }
+      return next;
+    });
+  // Quem chega a uma tela por outro caminho (busca, alerta) precisa ver onde está no menu
+  const activeGroup = NAV_GROUPS.find((g) => g.items.includes(activeSection))?.id;
+  useEffect(() => {
+    if (activeGroup) setClosed((prev) => prev.filter((g) => g !== activeGroup));
+  }, [activeGroup, activeSection]);
   const isViewer = role === 'viewer';
   const vendorAllowed = (v: FirewallVendor) => !isViewer || (allowedVendors ?? []).includes(v);
 
@@ -81,12 +127,7 @@ export function Sidebar({
 
   const activeAlertsCount = overview?.alerts?.length ?? 0;
 
-  const navItems: Array<{
-    id: ActiveSection;
-    label: string;
-    icon: typeof Activity;
-    count?: number;
-  }> = [
+  const navItems: NavItem[] = [
     { id: 'executive', label: 'Resumo executivo', icon: Presentation },
     { id: 'today', label: 'Hoje', icon: Sun },
     {
@@ -107,6 +148,7 @@ export function Sidebar({
       icon: Radar,
     },
     { id: 'behavior', label: 'Behavior', icon: Globe2 },
+    { id: 'resources', label: 'Consumo e recursos', icon: Gauge },
     {
       id: 'rules',
       label: 'Regras Sem Uso',
@@ -131,7 +173,7 @@ export function Sidebar({
   const visibleNavItems =
     (vendor === 'aws'
       ? (() => {
-          const base = navItems.filter((i) => i.id !== 'rules' && i.id !== 'nats' && i.id !== 'syslogs');
+          const base = navItems.filter((i) => i.id !== 'rules' && i.id !== 'nats' && i.id !== 'syslogs' && i.id !== 'resources');
           const resources: typeof navItems = [
             { id: 'alb', label: 'ALB', icon: Network },
             { id: 'vpcflow', label: 'VPC Flow Logs', icon: Waves },
@@ -326,34 +368,55 @@ export function Sidebar({
         )}
 
         <nav className="p-3 space-y-1" aria-label="Navegação principal">
-          {visibleNavItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeSection === item.id;
+          {NAV_GROUPS.map((group) => {
+            const items = group.items.flatMap((id) => visibleNavItems.filter((i) => i.id === id));
+            if (items.length === 0) return null;
+            const isClosed = closed.includes(group.id);
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectSection(item.id)}
-                className={`w-full flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fw-accent-mid)] ${
-                  isActive
-                    ? 'bg-[var(--fw-accent)] text-white'
-                    : 'text-[var(--fw-text-body)] hover:bg-[var(--fw-surface-alt)] hover:text-[var(--fw-heading)]'
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span className="truncate whitespace-nowrap">{item.label}</span>
-                </span>
-                {item.count !== undefined && (
-                  <span
-                    className={`font-mono text-xs tabular-nums ${
-                      isActive ? 'text-[var(--fw-accent-on-dark)]' : 'text-[var(--fw-text-muted)]'
-                    }`}
-                  >
-                    {item.count.toLocaleString('pt-BR')}
-                  </span>
-                )}
-              </button>
+              <div key={group.id} className="pb-1.5">
+                <button
+                  type="button"
+                  onClick={() => setGroup(group.id, !isClosed)}
+                  aria-expanded={!isClosed}
+                  aria-controls={`nav-${group.id}`}
+                  className="w-full flex items-center justify-between px-3 py-1.5 rounded-md text-xs font-semibold text-[var(--fw-text-muted)] hover:text-[var(--fw-heading)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fw-accent-mid)]"
+                >
+                  {group.label}
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isClosed ? '-rotate-90' : ''}`} aria-hidden="true" />
+                </button>
+                <div id={`nav-${group.id}`} hidden={isClosed} className="space-y-0.5">
+                {items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeSection === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onSelectSection(item.id)}
+                      className={`w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fw-accent-mid)] ${
+                        isActive
+                          ? 'bg-[var(--fw-accent)] text-white'
+                          : 'text-[var(--fw-text-body)] hover:bg-[var(--fw-surface-alt)] hover:text-[var(--fw-heading)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span className="truncate whitespace-nowrap">{item.label}</span>
+                      </span>
+                      {item.count !== undefined && (
+                        <span
+                          className={`font-mono text-xs tabular-nums ${
+                            isActive ? 'text-[var(--fw-accent-on-dark)]' : 'text-[var(--fw-text-muted)]'
+                          }`}
+                        >
+                          {item.count.toLocaleString('pt-BR')}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                </div>
+              </div>
             );
           })}
         </nav>
