@@ -13,6 +13,7 @@ export type ActiveSection =
   | 'waf'
   | 'rules'
   | 'nats'
+  | 'config-history'
   | 'reports'
   | 'ai'
   | 'troubleshooting'
@@ -83,6 +84,8 @@ export interface FirewallRule {
   source: string;
   destination: string;
   service: string;
+  /** Restrições extras (usuário, horário, porta de origem); ausente = nenhuma. */
+  conditions?: string;
   action: 'allow' | 'deny' | 'discard';
   enabled: boolean;
   applianceHits: number;
@@ -155,6 +158,8 @@ export interface ApplianceMetadata {
   host: string;
   lastSyncAt: string | null;
   dataSource: 'none' | 'api' | 'exp' | 'json' | 'sample';
+  /** Versão da leitura das políticas: quando muda, a primeira coleta não é comparada com a anterior. */
+  policyFormat?: number;
 }
 
 export interface InterfaceTelemetry {
@@ -345,6 +350,59 @@ export interface LiveTelemetryStatus {
   txMbps: number | null;
   snmpEnabled: boolean;
   snmpError: string | null;
+}
+
+export type ConfigSectionStatus = 'ok' | 'unavailable' | 'error';
+
+export interface ConfigSectionSummary {
+  key: string;
+  label: string;
+  status: ConfigSectionStatus;
+  count: number;
+  /** Identifica o conteúdo gravado; igual ao do dia anterior quando nada mudou. */
+  hash?: string;
+  /** Quais partes da categoria responderam (ex.: "1101"); só se compara com a mesma cobertura. */
+  parts?: string;
+}
+
+export interface ConfigChangeTotals {
+  added: number;
+  removed: number;
+  modified: number;
+}
+
+/** Mudanças em relação ao snapshot anterior, por categoria. */
+export interface ConfigSnapshotChanges {
+  sections: Record<string, ConfigChangeTotals & { reordered?: boolean }>;
+  /** Regras que passaram a liberar qualquer origem, destino e serviço. */
+  opened: string[];
+}
+
+export interface ConfigSnapshotInfo {
+  id: number;
+  day: string;
+  takenAt: string;
+  trigger: 'auto' | 'manual';
+  sections: ConfigSectionSummary[];
+  /** null = primeiro snapshot, não há com o que comparar. */
+  changes: ConfigSnapshotChanges | null;
+}
+
+export interface ConfigItemDiff {
+  kind: 'added' | 'removed' | 'modified';
+  name: string;
+  opened?: boolean;
+  fields: Array<{ path: string; before: string | null; after: string | null }>;
+}
+
+export interface ConfigSectionDiff {
+  key: string;
+  label: string;
+  /** Preenchido quando a categoria não foi lida em um dos dois dias. */
+  notCompared?: string;
+  reordered?: boolean;
+  totals: ConfigChangeTotals;
+  items: ConfigItemDiff[];
 }
 
 export interface ConfigChangeEntry {

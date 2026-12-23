@@ -20,6 +20,7 @@ import type {
   AiProviderSettings,
   AlertRecord,
   ApplianceMetadata,
+  ConfigSnapshotInfo,
   DataStore,
   MetricPoint,
   MetricSample,
@@ -489,6 +490,26 @@ export class PostgresStore {
         payload_json JSONB NOT NULL,
         PRIMARY KEY (site_id, ts)
       );
+
+      -- Snapshot diário da configuração. O conteúdo de cada categoria fica uma vez só por hash: dia sem
+      -- mudança grava apenas a linha do índice.
+      CREATE TABLE IF NOT EXISTS config_blobs (
+        site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+        hash TEXT NOT NULL,
+        content BYTEA NOT NULL,
+        PRIMARY KEY (site_id, hash)
+      );
+
+      CREATE TABLE IF NOT EXISTS config_snapshots (
+        id BIGSERIAL PRIMARY KEY,
+        site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+        day DATE NOT NULL,
+        taken_at TIMESTAMPTZ NOT NULL,
+        origin TEXT NOT NULL,
+        sections_json JSONB NOT NULL,
+        changes_json JSONB
+      );
+      CREATE INDEX IF NOT EXISTS idx_config_snapshots_site ON config_snapshots (site_id, taken_at DESC);
 
       -- Contadores incrementais: evitam recontar a tabela de syslogs inteira (leitura de GBs em
       -- disco mecânico) na partida e após cada limpeza de retenção.
@@ -2194,6 +2215,83 @@ export class PostgresStore {
   async purgeMetrics(olderThanIso: string): Promise<void> {
     if (!this.isEnabled()) return;
     await this.getPool().query('DELETE FROM metrics WHERE ts < $1', [olderThanIso]);
+  }
+
+  async insertConfigSnapshot(
+    siteId: string,
+    snap: Omit<ConfigSnapshotInfo, 'id'>,
+    blobs: Map<string, Buffer>
+  ): Promise<number> {
+    return this.withTransaction(async (client) => {
+      for (const [hash, content] of blobs) {
+        await client.query(
+          'INSERT INTO config_blobs (site_id, hash, content) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+          [siteId, hash, content]
+        );
+      }
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO config_snapshots (site_id, day, taken_at, origin, sections_json, changes_json)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb) RETURNING id`,
+        [siteId, snap.day, snap.takenAt, snap.trigger, JSON.stringify(snap.sections), snap.changes ? JSON.stringify(snap.changes) : null]
+      );
+      return Number(res.rows[0].id);
+    });
+  }
+
+  /** Do mais recente ao mais antigo, sem o conteúdo. */
+  async listConfigSnapshots(siteId: string, limit = 500): Promise<ConfigSnapshotInfo[]> {
+    const res = await this.getPool().query<{
+      id: string;
+      day: string;
+      taken_at: Date;
+      origin: string;
+      sections_json: ConfigSnapshotInfo['sections'];
+      changes_json: ConfigSnapshotInfo['changes'];
+    }>(
+      `SELECT id, to_char(day, 'YYYY-MM-DD') AS day, taken_at, origin, sections_json, changes_json
+         FROM config_snapshots WHERE site_id = $1 ORDER BY taken_at DESC LIMIT $2`,
+      [siteId, limit]
+    );
+    return res.rows.map((r) => ({
+      id: Number(r.id),
+      day: r.day,
+      takenAt: r.taken_at.toISOString(),
+      trigger: r.origin === 'manual' ? 'manual' : 'auto',
+      sections: r.sections_json,
+      changes: r.changes_json,
+    }));
+  }
+
+  async loadConfigBlobs(siteId: string, hashes: string[]): Promise<Map<string, Buffer>> {
+    if (hashes.length === 0) return new Map();
+    const res = await this.getPool().query<{ hash: string; content: Buffer }>(
+      'SELECT hash, content FROM config_blobs WHERE site_id = $1 AND hash = ANY($2)',
+      [siteId, hashes]
+    );
+    return new Map(res.rows.map((r) => [r.hash, r.content]));
+  }
+
+  /** Guarda 90 dias completos e, dali até um ano, o primeiro snapshot de cada mês. */
+  async purgeConfigSnapshots(siteId: string): Promise<void> {
+    await this.withTransaction(async (client) => {
+      const res = await client.query(
+        `DELETE FROM config_snapshots s
+          WHERE s.site_id = $1 AND s.taken_at < now() - interval '90 days'
+            AND (s.taken_at < now() - interval '365 days'
+                 OR s.id <> (SELECT m.id FROM config_snapshots m
+                              WHERE m.site_id = s.site_id AND date_trunc('month', m.day) = date_trunc('month', s.day)
+                              ORDER BY m.taken_at LIMIT 1))`,
+        [siteId]
+      );
+      if (!res.rowCount) return;
+      await client.query(
+        `DELETE FROM config_blobs b
+          WHERE b.site_id = $1
+            AND NOT EXISTS (SELECT 1 FROM config_snapshots s, jsonb_array_elements(s.sections_json) e
+                             WHERE s.site_id = b.site_id AND e->>'hash' = b.hash)`,
+        [siteId]
+      );
+    });
   }
 
   async getDatabaseSizeBytes(): Promise<number> {

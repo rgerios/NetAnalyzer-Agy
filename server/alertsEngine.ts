@@ -2,6 +2,7 @@ import type {
   AlertSettings,
   ApplianceMetadata,
   ConfigChangeEntry,
+  ConfigSnapshotInfo,
   FirewallVendor,
   OverviewAlert,
   SyslogEvent,
@@ -84,6 +85,8 @@ export interface AlertContext {
   consecutiveSyncFailures?: number;
   lastSyncError?: string | null;
   configChanges?: ConfigChangeEntry[];
+  /** Snapshot mais recente da configuração, com as mudanças em relação ao anterior. */
+  latestSnapshot?: ConfigSnapshotInfo | null;
   /** Eventos relevantes de toda a janela de alertas, do mais recente ao mais antigo (ver alertBuffer.ts). */
   focusEvents?: SyslogEvent[];
   focusSinceMs?: number;
@@ -415,6 +418,41 @@ export function evaluateOverviewAlerts(
         description: `Mudança detectada na sincronização de ${change.at} — ${parts.join('; ')}. ${change.details.slice(0, 5).join(' · ')}`,
         metricValue: `${rulesDelta + natsDelta} mudança(s)`,
         lastSeenAt: change.at,
+      });
+    }
+  }
+
+  const snap = ctx.latestSnapshot;
+  if (settings.alertOnConfigChange && snap?.changes && nowMs - Date.parse(snap.takenAt) < 24 * 60 * 60 * 1000) {
+    const { opened, sections } = snap.changes;
+    if (opened.length > 0) {
+      alerts.push({
+        id: `config-opened-${snap.id}`,
+        severity: 'warning',
+        category: 'config-change',
+        title: `${opened.length} regra(s) passaram a liberar qualquer tráfego`,
+        description: `Origem, destino e serviço em Any desde o snapshot anterior: ${opened.slice(0, 5).join(' · ')}. Veja em Histórico de configuração.`,
+        metricValue: `${opened.length} regra(s)`,
+        lastSeenAt: snap.takenAt,
+      });
+    }
+    // Regras e NATs já geram alerta na própria sincronização
+    const others = snap.sections.filter((s) => sections[s.key] && s.key !== 'access_rules' && s.key !== 'nat_policies');
+    if (others.length > 0) {
+      const count = others.reduce((sum, s) => {
+        const c = sections[s.key];
+        return sum + c.added + c.removed + c.modified;
+      }, 0);
+      alerts.push({
+        id: `config-objects-${snap.id}`,
+        severity: 'warning',
+        category: 'config-change',
+        title: `Objetos ou serviços do ${vendorLabel} foram alterados`,
+        description: `Desde o snapshot anterior: ${others
+          .map((s) => `${s.label} +${sections[s.key].added} / -${sections[s.key].removed} / ${sections[s.key].modified} alterado(s)`)
+          .join('; ')}. Veja em Histórico de configuração.`,
+        metricValue: `${count} mudança(s)`,
+        lastSeenAt: snap.takenAt,
       });
     }
   }

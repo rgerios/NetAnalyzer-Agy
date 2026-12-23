@@ -64,6 +64,7 @@ import { createSampleDataset } from './sampleData.ts';
 import { AlertEventBuffer, BOTNET_WINDOW_MS } from './alertBuffer.ts';
 import { applyLiveReading, bucketMetrics, LiveSiteTelemetry, metricBucketSeconds, sampleFromReading } from './liveTelemetry.ts';
 import { readSonicWallSnmp, type SnmpParams } from './snmpClient.ts';
+import { createConfigHistory } from './configHistory.ts';
 import { fetchSonicOsAudit, fetchSonicOsInterfaceCounters, wasApiPasswordExpired } from './sonicosClient.ts';
 import { SyslogUdpReceiver } from './syslogUdp.ts';
 import { registerAiAndLogsRoutes } from './routes/aiAndLogsRoutes.ts';
@@ -104,6 +105,8 @@ const DEFAULT_AUTO_SYNC_MINUTES = 5;
 const MAX_PENDING_INSERTS = 200_000;
 const MAX_RESOLVED_ALERTS = 300;
 const MAX_CONFIG_CHANGES = 50;
+/** Aumentar quando a leitura das políticas do SonicWall mudar de forma (ver parseSonicOsJson). */
+const POLICY_FORMAT = 2;
 /** Sem banco: 7 dias de uma amostra por minuto seria pesado no arquivo; guarda cerca de 1,5 dia. */
 const MAX_LOCAL_METRICS = 2016;
 
@@ -1060,6 +1063,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         consecutiveSyncFailures: site.consecutiveSyncFailures,
         lastSyncError: site.lastSyncError,
         configChanges: site.configChanges,
+        latestSnapshot: configHistory?.latest(site.id) ?? null,
         focusEvents: window.events,
         focusSinceMs: window.sinceMs,
         botnetContacts: window.contacts,
@@ -1572,6 +1576,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
 
       const previousRules = site.rules;
       const previousNats = site.nats;
+      const previousFormat = site.appliance.policyFormat;
       const sincePrevious = Date.now() - Date.parse(site.appliance.lastSyncAt || '');
       const hasBaseline = site.telemetry.interfaces.length > 0 && sincePrevious < 30 * 60_000;
       const hadApiBaseline =
@@ -1699,8 +1704,20 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         };
       }
 
+      // Quando a leitura das políticas muda, a primeira coleta difere em tudo sem que nada tenha mudado
+      const sameFormat = vendor !== 'sonicwall' || previousFormat === POLICY_FORMAT;
+      if (vendor === 'sonicwall') {
+        site.appliance.policyFormat = POLICY_FORMAT;
+        if (!sameFormat) {
+          // Registros antigos em que "tudo sumiu" ou "tudo apareceu" eram falhas de leitura
+          const half = nextRules.length / 2;
+          site.configChanges = site.configChanges.filter(
+            (c) => half < 10 || (c.rulesRemoved < half && c.rulesAdded < half && c.rulesModified < half)
+          );
+        }
+      }
       // Detecção de mudança de configuração entre duas coletas via API
-      if (hadApiBaseline) {
+      if (hadApiBaseline && sameFormat) {
         const details: string[] = [];
         const r = diffPolicies('regra', previousRules, nextRules, details);
         const n = diffPolicies('NAT', previousNats, nextNats, details);
@@ -1774,6 +1791,20 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     }
   }
 
+  const configHistory =
+    vendor === 'sonicwall' && usePg
+      ? createConfigHistory({
+          router: () => router,
+          pgStore,
+          sites: () => Object.values(store.sites),
+          siteFor,
+          asyncRoute: (h) => asyncRoute(h),
+          lock: (site) => getRuntime(site),
+          decryptSecret: (enc) => authManager.decryptSecret(enc),
+          onSnapshot: (site) => evaluateSiteAlerts(site),
+        })
+      : null;
+
   async function runScheduledSyncs(): Promise<void> {
     const now = Date.now();
     for (const site of Object.values(store.sites)) {
@@ -1822,6 +1853,8 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         }
       });
     };
+
+  configHistory?.registerRoutes();
 
   router.get('/sites', (_req, res) => {
     res.json({
@@ -2996,7 +3029,9 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       setInterval(() => {
         if (scheduledSyncRunning) return;
         scheduledSyncRunning = true;
-        void runScheduledSyncs().finally(() => {
+        void runScheduledSyncs()
+          .then(() => configHistory?.runDue())
+          .finally(() => {
           scheduledSyncRunning = false;
         });
       }, 30_000)

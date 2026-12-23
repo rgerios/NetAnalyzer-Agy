@@ -339,6 +339,77 @@ function pickStr(obj: Record<string, unknown>, keys: string[], fallback = 'Any')
   return fallback;
 }
 
+/** Valor que o firewall enviou num formato que não sabemos ler. Nunca pode virar "Any". */
+export const UNKNOWN_TARGET = 'Não identificado';
+
+const isUnknown = (v: string) => v === UNKNOWN_TARGET;
+
+/**
+ * Lê origem, destino, serviço ou interface de uma política. O SonicOS aninha o valor de formas
+ * diferentes conforme a versão: "SRV", {name}, {group}, {any: true}, {address: {name}},
+ * {address_object: {ipv4: "SRV"}}, {host: {ip}}... Devolve null quando nenhuma forma conhecida serve.
+ */
+export function readTarget(val: unknown, depth = 0): string | null {
+  if (typeof val === 'string') {
+    const t = val.trim();
+    if (!t) return null;
+    return /^any$/i.test(t) ? 'Any' : /^original$/i.test(t) ? 'Original' : t;
+  }
+  if (Array.isArray(val)) {
+    const parts = val.map((v) => readTarget(v, depth + 1));
+    return parts.length > 0 && parts.every((x) => x !== null) ? parts.join(', ') : null;
+  }
+  if (!val || typeof val !== 'object' || depth > 4) return null;
+  const o = val as Record<string, unknown>;
+  if (o.any === true) return 'Any';
+  if (o.original === true) return 'Original';
+  for (const k of ['name', 'group', 'address', 'address_object', 'address_group', 'service_object', 'service_group', 'ipv4', 'ipv6', 'fqdn', 'mac', 'host', 'ip', 'domain', 'object', 'service']) {
+    if (o[k] === undefined || o[k] === null) continue;
+    const found = readTarget(o[k], depth + 1);
+    if (found) return found;
+  }
+  const range = (o.range && typeof o.range === 'object' ? o.range : o) as Record<string, unknown>;
+  if (typeof range.begin === 'string' && typeof range.end === 'string') return `${range.begin}-${range.end}`;
+  const net = (o.network && typeof o.network === 'object' ? o.network : o) as Record<string, unknown>;
+  if (typeof net.subnet === 'string') return `${net.subnet}/${String(net.mask ?? '')}`;
+  return null;
+}
+
+/** Campo ausente usa o padrão; campo presente que não sabemos ler vira "Não identificado". */
+function pickTarget(obj: Record<string, unknown>, keys: string[], fallback: string): string {
+  let present = false;
+  for (const k of keys) {
+    const val = obj[k];
+    if (val === undefined || val === null || val === '') continue;
+    const found = readTarget(val);
+    if (found) return found;
+    present = true;
+  }
+  return present ? UNKNOWN_TARGET : fallback;
+}
+
+/** Condições que restringem a regra além de origem, destino e serviço (usuário, horário, porta de origem). */
+function readConditions(rule: Record<string, unknown>): string | undefined {
+  const isOpen = (v: unknown): boolean => {
+    if (v === undefined || v === null || v === '') return true;
+    if (typeof v === 'string') return /^(any|all|none|always|always on)$/i.test(v.trim());
+    if (typeof v !== 'object') return true;
+    const o = v as Record<string, unknown>;
+    return Object.keys(o).length === 0 || o.any === true || o.all === true || o.none === true || o.always_on === true;
+  };
+  const rec = (v: unknown) => (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+  const found: Record<string, unknown> = {
+    porta: rec(rule.source).port,
+    horario: rule.schedule,
+    usuarios: rec(rule.users).included,
+    excluidos: rec(rule.users).excluded,
+  };
+  const parts = Object.entries(found)
+    .filter(([, v]) => !isOpen(v))
+    .map(([k, v]) => `${k}=${JSON.stringify(v)}`);
+  return parts.length > 0 ? parts.join(';') : undefined;
+}
+
 export function parseSonicOsJson(rawJson: unknown, origin: 'api' | 'json' = 'json'): {
   rules: FirewallRule[];
   nats: NatPolicy[];
@@ -363,12 +434,16 @@ export function parseSonicOsJson(rawJson: unknown, origin: 'api' | 'json' = 'jso
   const rules: FirewallRule[] = rawRules.map((item: unknown, index: number) => {
     const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     const ipv4 = (r.ipv4 && typeof r.ipv4 === 'object' ? r.ipv4 : r) as Record<string, unknown>;
-    const rawAction = String(ipv4.action || r.action || 'allow').toLowerCase();
+    const actionVal = ipv4.action || r.action || 'allow';
+    const rawAction =
+      typeof actionVal === 'object'
+        ? (Object.entries(actionVal).find(([, on]) => on === true)?.[0] ?? 'allow')
+        : String(actionVal).toLowerCase();
     const action: FirewallRule['action'] =
       rawAction === 'deny' ? 'deny' : rawAction === 'discard' || rawAction === 'drop' ? 'discard' : 'allow';
 
     const hits = Number(ipv4.hits ?? ipv4.hit_count ?? ipv4.applianceHits ?? r.hits ?? 0) || 0;
-    const enabled = ipv4.enable !== undefined ? Boolean(ipv4.enable) : r.enabled !== undefined ? Boolean(r.enabled) : true;
+    const enabled = Boolean(ipv4.enable ?? ipv4.enabled ?? r.enabled ?? true);
 
     return {
       id: String(ipv4.id || r.id || `R-${index + 1}`),
@@ -377,9 +452,10 @@ export function parseSonicOsJson(rawJson: unknown, origin: 'api' | 'json' = 'jso
       priority: Number(ipv4.priority ?? r.priority ?? index + 1) || index + 1,
       fromZone: pickStr(ipv4, ['from', 'fromZone'], 'LAN'),
       toZone: pickStr(ipv4, ['to', 'toZone'], 'WAN'),
-      source: pickStr(ipv4, ['source', 'src'], 'Any'),
-      destination: pickStr(ipv4, ['destination', 'dst'], 'Any'),
-      service: pickStr(ipv4, ['service', 'svc'], 'Any'),
+      source: pickTarget(ipv4, ['source', 'src'], 'Any'),
+      destination: pickTarget(ipv4, ['destination', 'dst'], 'Any'),
+      service: pickTarget(ipv4, ['service', 'svc'], 'Any'),
+      conditions: readConditions(ipv4),
       action,
       enabled,
       applianceHits: hits,
@@ -396,21 +472,21 @@ export function parseSonicOsJson(rawJson: unknown, origin: 'api' | 'json' = 'jso
     const n = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     const ipv4 = (n.ipv4 && typeof n.ipv4 === 'object' ? n.ipv4 : n) as Record<string, unknown>;
     const hits = Number(ipv4.hits ?? ipv4.hit_count ?? ipv4.applianceHits ?? n.hits ?? 0) || 0;
-    const enabled = ipv4.enable !== undefined ? Boolean(ipv4.enable) : n.enabled !== undefined ? Boolean(n.enabled) : true;
+    const enabled = Boolean(ipv4.enable ?? ipv4.enabled ?? n.enabled ?? true);
 
     return {
       id: String(ipv4.id || n.id || `NAT-${index + 1}`),
       uuid: typeof ipv4.uuid === 'string' ? ipv4.uuid : undefined,
       name: pickStr(ipv4, ['name', 'comment'], `NAT ${index + 1}`),
       priority: Number(ipv4.priority ?? n.priority ?? index + 1) || index + 1,
-      inboundInterface: pickStr(ipv4, ['inbound', 'inboundInterface'], 'Any'),
-      outboundInterface: pickStr(ipv4, ['outbound', 'outboundInterface'], 'Any'),
-      origSource: pickStr(ipv4, ['source', 'origSource'], 'Any'),
-      transSource: pickStr(ipv4, ['translated_source', 'transSource'], 'Original'),
-      origDestination: pickStr(ipv4, ['destination', 'origDestination'], 'Any'),
-      transDestination: pickStr(ipv4, ['translated_destination', 'transDestination'], 'Original'),
-      origService: pickStr(ipv4, ['service', 'origService'], 'Any'),
-      transService: pickStr(ipv4, ['translated_service', 'transService'], 'Original'),
+      inboundInterface: pickTarget(ipv4, ['inbound', 'inboundInterface', 'inbound_interface'], 'Any'),
+      outboundInterface: pickTarget(ipv4, ['outbound', 'outboundInterface', 'outbound_interface'], 'Any'),
+      origSource: pickTarget(ipv4, ['source', 'origSource', 'original_source'], 'Any'),
+      transSource: pickTarget(ipv4, ['translated_source', 'transSource'], 'Original'),
+      origDestination: pickTarget(ipv4, ['destination', 'origDestination', 'original_destination'], 'Any'),
+      transDestination: pickTarget(ipv4, ['translated_destination', 'transDestination'], 'Original'),
+      origService: pickTarget(ipv4, ['service', 'origService', 'original_service'], 'Any'),
+      transService: pickTarget(ipv4, ['translated_service', 'transService'], 'Original'),
       enabled,
       applianceHits: hits,
       syslogHits: 0,
@@ -589,9 +665,14 @@ export function classifyPolicies(
     // Sombreada por uma regra anterior mais ampla no mesmo par de zonas
     let shadowedBy: string | undefined;
     let shadowConflict = false;
-    for (let j = 0; j < idx; j += 1) {
+    // Contador do próprio firewall acima de zero prova que a regra é alcançada
+    const comparable =
+      rule.applianceHits === 0 && ![rule.source, rule.destination, rule.service].some(isUnknown);
+    for (let j = 0; comparable && j < idx; j += 1) {
       const prev = sortedRules[j];
       if (!prev.enabled) continue;
+      // Regra limitada por usuário, horário ou porta de origem não cobre todo o tráfego da seguinte
+      if (prev.conditions && prev.conditions !== rule.conditions) continue;
       const sameZone =
         (prev.fromZone === rule.fromZone || prev.fromZone === 'Any') &&
         (prev.toZone === rule.toZone || prev.toZone === 'Any');
@@ -609,6 +690,7 @@ export function classifyPolicies(
     const isOverPermissive =
       rule.enabled &&
       rule.action === 'allow' &&
+      !rule.conditions &&
       rule.source.toLowerCase() === 'any' &&
       rule.destination.toLowerCase() === 'any' &&
       rule.service.toLowerCase() === 'any' &&
@@ -645,6 +727,9 @@ export function classifyPolicies(
       nat.enabled &&
       nat.transDestination !== 'Original' &&
       nat.origDestination !== 'Any' &&
+      !isUnknown(nat.transDestination) &&
+      !isUnknown(nat.origDestination) &&
+      !rules.some((r) => isUnknown(r.destination)) &&
       totalHits === 0 &&
       !rules.some((r) => r.enabled && (r.destination === nat.origDestination || r.destination === nat.transDestination));
 

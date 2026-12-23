@@ -8,7 +8,8 @@ import {
   pickNumber,
   pickString,
 } from './clientUtils.ts';
-import { parseSonicOsJson } from './parsers.ts';
+import { SONICWALL_SECTIONS, listItems, type CollectedSection } from './configSnapshot.ts';
+import { parseSonicOsJson, UNKNOWN_TARGET } from './parsers.ts';
 import type {
   FirewallRule,
   InterfaceTelemetry,
@@ -142,6 +143,7 @@ async function requestSonicOs(
     headers?: Record<string, string>;
     body?: string;
     ignoreTlsErrors: boolean;
+    timeoutMs?: number;
   }
 ): Promise<{ status: number; data: unknown; headers: http.IncomingHttpHeaders }> {
   const url = new URL(path, baseUrl);
@@ -160,12 +162,14 @@ async function requestSonicOs(
           ...(options.headers || {}),
         },
         agent,
-        timeout: 10000,
+        timeout: options.timeoutMs ?? 10_000,
       },
       (res) => {
         let raw = '';
-        res.on('data', (chunk) => {
-          raw += chunk.toString();
+        // Sem isto, um acento partido entre dois pacotes vira caractere inválido no nome da regra
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => {
+          raw += chunk;
         });
         res.on('end', () => {
           let parsed: unknown = raw;
@@ -184,7 +188,7 @@ async function requestSonicOs(
     );
 
     req.on('timeout', () => {
-      req.destroy(new Error(`Timeout ao conectar em ${url.hostname}:${url.port} (10s)`));
+      req.destroy(new Error(`Timeout ao conectar em ${url.hostname}:${url.port} (${(options.timeoutMs ?? 10_000) / 1000}s)`));
     });
     req.on('error', (err) => {
       reject(err);
@@ -242,6 +246,83 @@ export async function fetchSonicOsInterfaceCounters(
     });
     if (res.status >= 400 || interfaces.length === 0) throw new Error(`sem contadores de interface (${res.status})`);
     return { atMs, interfaces };
+  } finally {
+    await requestSonicOs(baseUrl, '/api/sonicos/auth', { method: 'DELETE', headers, ignoreTlsErrors }).catch(() => undefined);
+  }
+}
+
+/** Lê a configuração por categoria, uma chamada por vez, para o snapshot diário. Só faz GET. */
+export async function fetchSonicOsConfig(params: SonicOsConnectParams): Promise<CollectedSection[]> {
+  const cleanHost = params.host.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const baseUrl = `${params.protocol}://${cleanHost}:${params.port}`;
+  const { ignoreTlsErrors } = params;
+  const basic = `Basic ${Buffer.from(`${params.username}:${params.password}`).toString('base64')}`;
+  let headers: Record<string, string> = {};
+  const login = async () => {
+    const res = await requestSonicOs(baseUrl, '/api/sonicos/auth', {
+      method: 'POST',
+      headers: { Authorization: basic },
+      body: JSON.stringify({ override: false }),
+      ignoreTlsErrors,
+    });
+    if (res.status >= 400) throw new Error(`login recusado (${res.status})`);
+    headers = { Authorization: basic };
+    const cookies = res.headers['set-cookie'];
+    if (cookies?.length) headers.Cookie = cookies.map((c) => c.split(';')[0]).join('; ');
+    const token = pickString(asRecord(res.data), ['token', 'access_token']);
+    if (token) headers.Authorization = `Bearer ${token}`;
+  };
+  let relogins = 0;
+  const get = async (path: string): Promise<{ status: number; data: unknown }> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const res = await requestSonicOs(baseUrl, `/api/sonicos${path}`, { headers, ignoreTlsErrors, timeoutMs: 30_000 });
+        if (res.status === 401 && relogins < 2) {
+          relogins += 1;
+          await login();
+          continue;
+        }
+        if (!TRANSIENT_STATUS.has(res.status) || attempt >= TRANSIENT_RETRIES) return res;
+      } catch {
+        if (attempt >= TRANSIENT_RETRIES) return { status: 0, data: null };
+      }
+      await sleep(TRANSIENT_BACKOFF_MS * 2 ** attempt);
+    }
+  };
+
+  await login();
+  try {
+    const out: CollectedSection[] = [];
+    for (const def of SONICWALL_SECTIONS) {
+      const items: Array<Record<string, unknown>> = [];
+      let status: CollectedSection['status'] = 'unavailable';
+      let parts = '';
+      for (const alternatives of def.sources) {
+        let failed = false;
+        let answered = false;
+        for (const path of alternatives) {
+          const res = await get(path);
+          const list = res.status > 0 && res.status < 400 ? listItems(res.data) : null;
+          if (list) {
+            items.push(...list);
+            if (status !== 'error') status = 'ok';
+            failed = false;
+            answered = true;
+            break;
+          }
+          // 400/404/405 = caminho inexistente nesta versão; o resto é falha de leitura
+          if (![200, 204, 400, 404, 405].includes(res.status)) failed = true;
+        }
+        if (failed) status = 'error';
+        parts += answered ? '1' : '0';
+      }
+      // Lista parcial pareceria exclusão no dia seguinte: ou vem inteira, ou não vale
+      out.push({ key: def.key, status, items: status === 'ok' ? items : [], parts });
+    }
+    if (out.find((s) => s.key === 'access_rules')?.status !== 'ok') {
+      throw new Error('o firewall não entregou as regras de acesso; snapshot não gravado');
+    }
+    return out;
   } finally {
     await requestSonicOs(baseUrl, '/api/sonicos/auth', { method: 'DELETE', headers, ignoreTlsErrors }).catch(() => undefined);
   }
@@ -500,6 +581,25 @@ export async function fetchSonicOsAudit(params: SonicOsConnectParams): Promise<S
       },
       'api'
     );
+
+    // Campo que ainda não sabemos ler: registra só o formato (nomes das chaves), nunca os valores
+    const unread = rawRulesList.find((_, i) => {
+      const r = parsed.rules[i];
+      return r && [r.source, r.destination, r.service].includes(UNKNOWN_TARGET);
+    });
+    if (unread) {
+      const inner = Object.keys(asRecord(unread.ipv4)).length > 0 ? asRecord(unread.ipv4) : unread;
+      const keysOnly = (v: unknown, d = 0): unknown =>
+        v && typeof v === 'object' && !Array.isArray(v) && d < 4
+          ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, keysOnly(x, d + 1)]))
+          : Array.isArray(v) ? 'lista' : typeof v;
+      appLog.warn(
+        'sonicwall',
+        'sync',
+        `${parsed.rules.filter((r) => [r.source, r.destination, r.service].includes(UNKNOWN_TARGET)).length} regra(s) com origem, destino ou serviço em formato não reconhecido`,
+        JSON.stringify(keysOnly({ source: inner.source, destination: inner.destination, service: inner.service })).slice(0, 500)
+      );
+    }
 
     // Merge hit counters from /reporting/* endpoints when available
     const HIT_KEYS = ['hits', 'hit_count', 'hit_counts', 'rule_hit_count', 'count', 'rx_packets', 'packets'];

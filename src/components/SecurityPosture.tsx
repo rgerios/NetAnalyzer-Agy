@@ -45,6 +45,7 @@ const SECTION_LABEL: Record<ActiveSection, string> = {
   vpcflow: 'Ver VPC Flow Logs',
   waf: 'Ver WAF',
   rules: 'Revisar regras',
+  'config-history': 'Ver histórico',
   nats: 'Revisar NATs',
   reports: 'Ver relatório',
   ai: 'Perguntar à IA',

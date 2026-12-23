@@ -215,7 +215,7 @@ export function computeWindowRankings(syslogs: SyslogEvent[]): {
 
 export function policySignature(p: FirewallRule | NatPolicy): string {
   if ('fromZone' in p) {
-    return [p.name, p.fromZone, p.toZone, p.source, p.destination, p.service, p.action, p.enabled].join('|');
+    return [p.name, p.fromZone, p.toZone, p.source, p.destination, p.service, p.conditions ?? '', p.action, p.enabled].join('|');
   }
   return [
     p.name,

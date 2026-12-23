@@ -61,6 +61,9 @@ const SyslogView = lazy(() =>
 const UnusedNatsView = lazy(() =>
   import('./components/UnusedNatsView.tsx').then((m) => ({ default: m.UnusedNatsView }))
 );
+const ConfigHistoryView = lazy(() =>
+  import('./components/ConfigHistoryView.tsx').then((m) => ({ default: m.ConfigHistoryView }))
+);
 const UnusedRulesView = lazy(() =>
   import('./components/UnusedRulesView.tsx').then((m) => ({ default: m.UnusedRulesView }))
 );
@@ -290,6 +293,7 @@ function AppShell() {
     if (nextVendor === 'aws' && (activeSection === 'rules' || activeSection === 'nats' || activeSection === 'syslogs')) {
       setActiveSection('overview');
     }
+    if (nextVendor !== 'sonicwall' && activeSection === 'config-history') setActiveSection('overview');
     setActiveVendor(nextVendor);
     setRefreshToken((n) => n + 1);
   };
@@ -534,6 +538,14 @@ function AppShell() {
                   vendor={activeVendor}
                   refreshToken={refreshToken}
                   onGoToConnect={() => setActiveSection('connect')}
+                />
+              )}
+
+              {activeSection === 'config-history' && activeVendor === 'sonicwall' && (
+                <ConfigHistoryView
+                  key={overview?.activeSite?.id ?? 'none'}
+                  vendor={activeVendor}
+                  readOnly={auth.role === 'viewer'}
                 />
               )}
 
