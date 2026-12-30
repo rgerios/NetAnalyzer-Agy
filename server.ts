@@ -3,6 +3,7 @@ import express from 'express';
 import dotenv from 'dotenv';
 import { AuthManager } from './server/authManager.ts';
 import { PostgresStore } from './server/database.ts';
+import { vendorAndSuffixFor } from './server/vendorAccess.ts';
 import { httpCompressionMiddleware } from './server/httpCompression.ts';
 import { createLargeBodyAuthGuard, csrfProtectionMiddleware } from './server/securityGuards.ts';
 import { createVendorEngine, type VendorEngineInstance } from './server/vendorEngine.ts';
@@ -262,16 +263,6 @@ async function startApp(): Promise<void> {
     '/alerts/unack',
     '/alerts/ack-all',
   ]);
-  const VENDOR_PREFIXES = ['sonicwall', 'fortigate', 'aws'] as const;
-  function vendorAndSuffixFor(reqPath: string): { vendor: string; suffix: string } {
-    for (const v of VENDOR_PREFIXES) {
-      if (reqPath === `/${v}` || reqPath.startsWith(`/${v}/`)) {
-        return { vendor: v, suffix: reqPath.slice(v.length + 1) || '/' };
-      }
-    }
-    // Chamada antiga sem prefixo de vendor: cai no router do SonicWall (ver fallback abaixo)
-    return { vendor: 'sonicwall', suffix: reqPath };
-  }
 
   // Auth guard protecting all remaining /api/* routes (including /api/sonicwall/* and /api/fortigate/*)
   api.use(async (req, res, next) => {
