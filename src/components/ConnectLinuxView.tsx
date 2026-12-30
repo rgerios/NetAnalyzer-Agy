@@ -1098,8 +1098,8 @@ export function ConnectLinuxView({
         </form>
 
         <div className="space-y-6">
-          {vendor === 'sonicwall' && activeSite && (
-            <SnmpSettingsCard key={activeSite.id} vendor={vendor} connection={activeSite.connection} onOverviewUpdated={onOverviewUpdated} />
+          {activeSite && (
+            <SnmpSettingsCard key={`${vendor}:${activeSite.id}`} vendor={vendor} connection={activeSite.connection} onOverviewUpdated={onOverviewUpdated} />
           )}
           <div className="bg-white border border-[var(--fw-border)] rounded-lg p-6 space-y-4">
             <div className="pb-3 border-b border-[var(--fw-border-soft)] flex items-center justify-between">

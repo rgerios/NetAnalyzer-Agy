@@ -161,7 +161,7 @@ export function Sidebar({
       icon: ArrowLeftRight,
       count: unusedNatsCount || undefined,
     },
-    ...(vendor === 'sonicwall' ? [{ id: 'config-history' as const, label: 'Histórico de config.', icon: History }] : []),
+    ...(vendor !== 'aws' ? [{ id: 'config-history' as const, label: 'Histórico de config.', icon: History }] : []),
     { id: 'pcap', label: 'Análise PCAP', icon: FileSearch },
     { id: 'reports', label: 'Relatórios', icon: FileBarChart2 },
     { id: 'troubleshooting', label: 'Troubleshooting', icon: Wrench },

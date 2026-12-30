@@ -70,7 +70,6 @@ export function ResourceHistoryCard({ vendor, overview }: ResourceHistoryCardPro
 
   // Valores do momento, entre uma atualização do gráfico e outra
   useEffect(() => {
-    if (!isSonic) return undefined;
     let cancelled = false;
     const timer = setInterval(async () => {
       try {
@@ -84,7 +83,7 @@ export function ResourceHistoryCard({ vendor, overview }: ResourceHistoryCardPro
       cancelled = true;
       clearInterval(timer);
     };
-  }, [vendor, siteId, iface, isSonic]);
+  }, [vendor, siteId, iface]);
 
   const sync = overview.sync;
   const changes = overview.configChanges ?? [];
@@ -125,7 +124,7 @@ export function ResourceHistoryCard({ vendor, overview }: ResourceHistoryCardPro
           </h2>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {isSonic && ifaceNames.length > 0 && (
+          {ifaceNames.length > 0 && (
             <select
               aria-label="Interface do gráfico de banda"
               value={iface}
@@ -176,18 +175,18 @@ export function ResourceHistoryCard({ vendor, overview }: ResourceHistoryCardPro
         )}
       </p>
 
-      {isSonic && (
-        <p className="text-xs text-[var(--fw-text-muted)]">
-          {live?.source === 'snmp'
-            ? 'Leitura por SNMP a cada 15 s.'
-            : live?.source === 'api'
+      <p className="text-xs text-[var(--fw-text-muted)]">
+        {live?.source === 'snmp'
+          ? 'Leitura por SNMP a cada 15 s.'
+          : live?.source === 'api'
+            ? isSonic
               ? 'Banda lida pela API a cada minuto.'
-              : 'Aguardando a primeira leitura contínua.'}
-          {bucketLabel && ` Cada ponto do gráfico é a média de ${bucketLabel}.`}
-          {startsLate && ` Há histórico gravado a partir de ${formatDateTime(new Date(firstMs).toISOString())}.`}
-          {live?.snmpError && <span className="text-red-700 font-medium"> {live.snmpError}</span>}
-        </p>
-      )}
+              : 'CPU, memória, conexões e banda lidas pela API a cada minuto.'
+            : 'Aguardando a primeira leitura contínua.'}
+        {bucketLabel && ` Cada ponto do gráfico é a média de ${bucketLabel}.`}
+        {startsLate && ` Há histórico gravado a partir de ${formatDateTime(new Date(firstMs).toISOString())}.`}
+        {live?.snmpError && <span className="text-red-700 font-medium"> {live.snmpError}</span>}
+      </p>
 
       {data.length < 2 ? (
         <p className="text-xs text-[var(--fw-text-muted)] bg-[var(--fw-surface)] border border-[var(--fw-border)] rounded-md px-4 py-3">

@@ -11,6 +11,8 @@ function rawKv(key: string): string {
   return `CASE WHEN position('${key}=' in ${raw}) > 0 THEN COALESCE(substring(${raw} from '\\m${key}="([^"]*)"'), substring(${raw} from '\\m${key}=([^" ]+)')) END`;
 }
 
+/** Conexões: log parcial de sessão já contada (FortiGate) soma bytes, mas não é uma nova conexão. */
+export const CONN_COUNT_SQL = `(count(*) FILTER (WHERE payload_json->>'continued' IS NULL))::bigint`;
 export const HOST_HINT_SQL = `COALESCE(${['dstname', 'dst_name', 'dsthost', 'hostname', 'dstdomain', 'fqdn', 'domain', 'url'].map(rawKv).join(', ')}, '')`;
 export const APPCAT_HINT_SQL = `COALESCE(${['appcat', 'catdesc'].map(rawKv).join(', ')}, '')`;
 
@@ -57,21 +59,21 @@ export async function aggregateAccessDb(
               COALESCE(payload_json->>'appName', '') AS app,
               (action IN ('drop','deny','reset')) AS blocked,
               ${HOST_HINT_SQL} AS host,
-              count(*)::bigint AS c, sum(${bytes('bytesSent')})::bigint AS up, sum(${bytes('bytesRcvd')})::bigint AS down
+              ${CONN_COUNT_SQL} AS c, sum(${bytes('bytesSent')})::bigint AS up, sum(${bytes('bytesRcvd')})::bigint AS down
          FROM syslogs WHERE ${base}
           AND COALESCE(payload_json->>'srcIp', '') NOT IN ('', '-') AND COALESCE(payload_json->>'dstIp', '') NOT IN ('', '-')
         GROUP BY 1,2,3,4,5,6,7 ORDER BY c DESC LIMIT $3`,
       [siteId, sinceIso, groupLimit]
     );
     const hours = await client.query(
-      `SELECT date_trunc('hour', event_at) AS t, count(*)::bigint AS c,
+      `SELECT date_trunc('hour', event_at) AS t, ${CONN_COUNT_SQL} AS c,
               count(*) FILTER (WHERE action IN ('drop','deny','reset'))::bigint AS blocked,
               sum(${bytes('bytesSent')})::bigint AS up, sum(${bytes('bytesRcvd')})::bigint AS down
          FROM syslogs WHERE ${base} GROUP BY 1 ORDER BY 1`,
       [siteId, sinceIso]
     );
     const total = await client.query(
-      `SELECT count(*)::bigint AS n FROM syslogs WHERE ${base}
+      `SELECT ${CONN_COUNT_SQL} AS n FROM syslogs WHERE ${base}
           AND COALESCE(payload_json->>'srcIp', '') NOT IN ('', '-') AND COALESCE(payload_json->>'dstIp', '') NOT IN ('', '-')`,
       [siteId, sinceIso]
     );
@@ -150,7 +152,7 @@ export async function aggregateBehaviorDb(
               split_part(COALESCE(payload_json->>'protocol', ''), '/', 1) AS proto,
               COALESCE(payload_json->>'dstPort', '') AS port,
               (action IN ('drop','deny','reset')) AS blocked,
-              count(*)::bigint AS c, sum(${bytes('bytesSent')} + ${bytes('bytesRcvd')})::bigint AS bytes,
+              ${CONN_COUNT_SQL} AS c, sum(${bytes('bytesSent')} + ${bytes('bytesRcvd')})::bigint AS bytes,
               max(event_at) AS last,
               max(NULLIF(NULLIF(payload_json->>'srcZone', '-'), '')) FILTER (WHERE length(payload_json->>'srcZone') = 2) AS zone
          FROM syslogs
@@ -240,7 +242,7 @@ export async function aggregateRadarDb(
               COALESCE(payload_json->>'protocol', '') AS proto, COALESCE(payload_json->>'dstPort', '') AS port,
               COALESCE(payload_json->>'appName', '') AS app,
               (action IN ('drop','deny','reset')) AS blocked,
-              count(*)::bigint AS c, sum(${bytes('bytesSent')} + ${bytes('bytesRcvd')})::bigint AS bytes,
+              ${CONN_COUNT_SQL} AS c, sum(${bytes('bytesSent')} + ${bytes('bytesRcvd')})::bigint AS bytes,
               max(event_at) AS last
          FROM syslogs
         WHERE site_id = $1 AND event_at >= $2 AND action <> 'system'
@@ -679,7 +681,7 @@ export async function aggregatePortsDb(
     const res = await client.query(
       `SELECT (payload_json->>'dstPort')::int AS port,
               mode() WITHIN GROUP (ORDER BY split_part(COALESCE(payload_json->>'protocol', ''), '/', 1)) AS proto,
-              count(*)::bigint AS c,
+              ${CONN_COUNT_SQL} AS c,
               count(*) FILTER (WHERE action IN ('drop','deny','reset'))::bigint AS blocked,
               sum(${bytes('bytesSent')} + ${bytes('bytesRcvd')})::bigint AS bytes,
               count(DISTINCT payload_json->>'srcIp')::bigint AS srcs,
@@ -691,7 +693,7 @@ export async function aggregatePortsDb(
       [siteId, sinceIso, limit]
     );
     const total = await client.query(
-      `SELECT count(*)::bigint AS n FROM syslogs
+      `SELECT ${CONN_COUNT_SQL} AS n FROM syslogs
         WHERE site_id = $1 AND event_at >= $2 AND action <> 'system' AND (payload_json->>'dstPort') ~ '^[0-9]{1,5}$'`,
       [siteId, sinceIso]
     );
@@ -743,7 +745,7 @@ export async function aggregateHourOfDayDb(
     await client.query('SET LOCAL statement_timeout = 20000');
     const res = await client.query(
       `SELECT extract(hour FROM (event_at AT TIME ZONE 'UTC') - make_interval(mins => $3::int))::int AS h,
-              count(*)::bigint AS total,
+              ${CONN_COUNT_SQL} AS total,
               (count(*) FILTER (WHERE action IN ('drop','deny','reset')))::bigint AS blocked
          FROM syslogs
         WHERE site_id = $1 AND event_at >= $2 AND action <> 'system'

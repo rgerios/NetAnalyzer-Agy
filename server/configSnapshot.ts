@@ -57,7 +57,35 @@ export const SONICWALL_SECTIONS: Array<{ key: string; label: string; sources: st
   { key: 'schedules', label: 'Agendamentos', sources: [['/schedules']] },
 ];
 
-const LABELS = new Map(SONICWALL_SECTIONS.map((s) => [s.key, s.label]));
+/** Tabelas do FortiOS (cmdb). As chaves iguais às do SonicWall têm o mesmo sentido e tratamento. */
+export const FORTIGATE_SECTIONS: Array<{ key: string; label: string; sources: string[][] }> = [
+  { key: 'access_rules', label: 'Regras de acesso', sources: [['firewall/policy']] },
+  { key: 'nat_policies', label: 'Políticas NAT', sources: [['firewall/central-snat-map']] },
+  { key: 'vips', label: 'VIPs', sources: [['firewall/vip']] },
+  { key: 'vip_groups', label: 'Grupos de VIP', sources: [['firewall/vipgrp']] },
+  { key: 'ip_pools', label: 'IP Pools', sources: [['firewall/ippool']] },
+  { key: 'address_objects', label: 'Objetos de endereço', sources: [['firewall/address'], ['firewall/address6']] },
+  { key: 'address_groups', label: 'Grupos de endereço', sources: [['firewall/addrgrp'], ['firewall/addrgrp6']] },
+  { key: 'service_objects', label: 'Objetos de serviço', sources: [['firewall.service/custom']] },
+  { key: 'service_groups', label: 'Grupos de serviço', sources: [['firewall.service/group']] },
+  { key: 'zones', label: 'Zonas', sources: [['system/zone']] },
+  { key: 'interfaces', label: 'Interfaces', sources: [['system/interface']] },
+  { key: 'sdwan', label: 'SD-WAN', sources: [['system/sdwan']] },
+  { key: 'routes', label: 'Rotas', sources: [['router/static']] },
+  { key: 'policy_routes', label: 'Rotas por política', sources: [['router/policy']] },
+  { key: 'vpn_policies', label: 'Políticas VPN', sources: [['vpn.ipsec/phase1-interface'], ['vpn.ipsec/phase2-interface']] },
+  { key: 'dhcp_scopes', label: 'Escopos DHCP', sources: [['system.dhcp/server']] },
+  { key: 'schedules', label: 'Agendamentos', sources: [['firewall.schedule/recurring'], ['firewall.schedule/onetime']] },
+  { key: 'webfilter_profiles', label: 'Perfis de filtro web', sources: [['webfilter/profile']] },
+  { key: 'ips_sensors', label: 'Sensores IPS', sources: [['ips/sensor']] },
+  { key: 'antivirus_profiles', label: 'Perfis de antivírus', sources: [['antivirus/profile']] },
+  { key: 'application_lists', label: 'Controle de aplicações', sources: [['application/list']] },
+  { key: 'local_users', label: 'Usuários locais', sources: [['user/local']] },
+  { key: 'user_groups', label: 'Grupos de usuários', sources: [['user/group']] },
+  { key: 'admins', label: 'Administradores', sources: [['system/admin']] },
+];
+
+const LABELS = new Map([...FORTIGATE_SECTIONS, ...SONICWALL_SECTIONS].map((s) => [s.key, s.label]));
 export const sectionLabel = (key: string) => LABELS.get(key) ?? key;
 
 /** Lista de itens da resposta, ou null quando o firewall não entregou uma lista. */
@@ -70,7 +98,7 @@ export function listItems(data: unknown): Item[] | null {
   return list ? (list[1] as unknown[]).filter(isItem) : null;
 }
 
-const SECRET_KEY = /pass(word|phrase|wd)|secret|psk|pre_?shared|community|token|credential|private_key|(^|_)key$/i;
+const SECRET_KEY = /pass(word|phrase|wd)|secret|psk|pre[_-]?shared|community|token|credential|private[_-]key|(^|[_-])key$|[_-]pwd$/i;
 const REMOVED = '[removido]';
 
 /** Troca senhas, chaves e segredos por um marcador, em qualquer profundidade. */
@@ -106,6 +134,12 @@ function unwrap(item: Item): { type: string; body: Item } {
 }
 
 function itemName(key: string, body: Item): string {
+  // FortiGate: política tem número e interfaces; rota só tem número
+  if (body.policyid !== undefined) {
+    const side = (v: unknown) => (Array.isArray(v) ? v.map(String).join(', ') : '?') || '?';
+    return `${typeof body.name === 'string' && body.name ? body.name : 'Política'} #${String(body.policyid)} (${side(body.srcintf)} → ${side(body.dstintf)})`;
+  }
+  if (body['seq-num'] !== undefined) return `#${String(body['seq-num'])}`;
   const name = typeof body.name === 'string' ? body.name : typeof body.comment === 'string' ? body.comment : '';
   if (key === 'access_rules') {
     return `${name || 'Regra sem nome'} (${String(body.from ?? '?')} → ${String(body.to ?? '?')})`;
@@ -121,7 +155,8 @@ function indexItems(key: string, items: Item[]): Map<string, { name: string; bod
   for (const raw of items) {
     const { type, body } = unwrap(raw);
     const name = itemName(key, body);
-    const base = typeof body.uuid === 'string' && body.uuid ? `uuid:${body.uuid}` : `${type}:${name}`;
+    const number = body.policyid ?? body['seq-num'];
+    const base = typeof body.uuid === 'string' && body.uuid ? `uuid:${body.uuid}` : `${type}:${number === undefined ? name : `#${String(number)}`}`;
     let id = base;
     for (let n = 2; map.has(id); n += 1) id = `${base}#${n}`;
     map.set(id, { name, body, raw });
@@ -189,6 +224,16 @@ function diffFields(rawBefore: Item | null, rawAfter: Item | null): ConfigItemDi
 
 function isOpenToAny(raw: Item | undefined): boolean {
   if (!raw) return false;
+  if (raw.policyid !== undefined) {
+    const all = (v: unknown) => Array.isArray(v) && v.some((n) => /^all$/i.test(String(n)));
+    const none = (v: unknown) => !Array.isArray(v) || v.length === 0;
+    const off = (k: string) => raw[k] !== 'enable';
+    return (
+      raw.status !== 'disable' && raw.action === 'accept' && all(raw.srcaddr) && all(raw.dstaddr) && all(raw.service) &&
+      none(raw.groups) && none(raw.users) && (raw.schedule === undefined || raw.schedule === 'always') &&
+      ['srcaddr-negate', 'dstaddr-negate', 'service-negate', 'internet-service', 'internet-service-src'].every(off)
+    );
+  }
   const r = parseSonicOsJson({ access_rules: [raw] }, 'api').rules[0];
   return Boolean(r && r.enabled && r.action === 'allow' && !r.conditions && r.source === 'Any' && r.destination === 'Any' && r.service === 'Any');
 }

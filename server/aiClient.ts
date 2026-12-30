@@ -103,7 +103,7 @@ function buildLogContextSnapshot(
 
   const ifaceLines = (telemetry?.interfaces || []).map(
     (i) =>
-      `- ${i.name} (${i.zone}, ${i.ip}, ${i.role}): status=${i.linkStatus.toUpperCase()} | link=${i.linkSpeedMbps} Mbps | Rx=${i.rxMbps} Mbps | Tx=${i.txMbps} Mbps | uso=${i.utilizationPercent}% | erros_rx=${i.rxErrors} erros_tx=${i.txErrors}`
+      `- ${i.name} (${i.zone}, ${i.ip}, ${i.role}): status=${i.linkStatus.toUpperCase()} | link=${i.linkSpeedMbps > 0 ? `${i.linkSpeedMbps} Mbps` : 'não informado'} | Rx=${i.rxMbps} Mbps | Tx=${i.txMbps} Mbps | uso=${i.utilizationPercent}% | erros_rx=${i.rxErrors} erros_tx=${i.txErrors}`
   );
   const vpnLines = (telemetry?.vpns || []).map(
     (v) =>

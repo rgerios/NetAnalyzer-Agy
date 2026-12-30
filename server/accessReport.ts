@@ -54,7 +54,8 @@ export function aggregateEventsInMemory(events: SyslogEvent[]): AccessAggregate 
     const src = (ev.srcIp || '').trim();
     const dst = (ev.dstIp || '').trim();
     if (!src || !dst || src === '-' || dst === '-') continue;
-    total += 1;
+    const isNew = ev.continued ? 0 : 1;
+    total += isNew;
     const blocked = isBlocked(ev.action);
     const up = ev.bytesSent || 0;
     const down = ev.bytesRcvd || 0;
@@ -65,7 +66,7 @@ export function aggregateEventsInMemory(events: SyslogEvent[]): AccessAggregate 
       g = { src, dst, proto: ev.protocol || '', port: ev.dstPort === null ? '' : String(ev.dstPort), app: ev.appName || '', blocked, host, c: 0, up: 0, down: 0 };
       groups.set(key, g);
     }
-    g.c += 1;
+    g.c += isNew;
     g.up += up;
     g.down += down;
     const ms = Date.parse(ev.ingestedAt || ev.timestamp || '');
@@ -76,7 +77,7 @@ export function aggregateEventsInMemory(events: SyslogEvent[]): AccessAggregate 
         h = { t, c: 0, blocked: 0, up: 0, down: 0 };
         hours.set(t, h);
       }
-      h.c += 1;
+      h.c += isNew;
       if (blocked) h.blocked += 1;
       h.up += up;
       h.down += down;

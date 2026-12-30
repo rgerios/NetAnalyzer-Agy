@@ -49,6 +49,9 @@ function inferFortiAction(kv: Record<string, string>): SyslogAction {
   const type = (kv.type || '').toLowerCase();
   const subtype = (kv.subtype || '').toLowerCase();
 
+  // Em log de tráfego, client-rst/server-rst é uma conexão permitida que terminou com RST: não é bloqueio
+  if (type === 'traffic' && (action === 'server-rst' || action === 'client-rst')) return 'allow';
+
   if (type === 'utm' || subtype === 'ips' || subtype === 'virus') {
     if (action.includes('drop') || action.includes('block') || utmAction.includes('block')) {
       return 'drop';
@@ -61,7 +64,7 @@ function inferFortiAction(kv: Record<string, string>): SyslogAction {
   if (action === 'drop' || action === 'dropped' || action === 'blocked' || action === 'block') {
     return 'drop';
   }
-  if (action === 'server-rst' || action === 'client-rst' || action === 'reset') return 'reset';
+  if (action === 'reset') return 'reset';
   if (action === 'accept' || action === 'close' || action === 'start' || action === 'timeout') {
     return 'allow';
   }
@@ -76,11 +79,63 @@ function toIntOrNull(val: string | undefined): number | null {
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
 }
 
+/** Último total [enviado, recebido] informado por sessão ainda aberta. */
+export type FortiSessionTracker = Map<string, [number, number]>;
+
+const MAX_TRACKED_SESSIONS = 50_000;
+/** LOG_ID_TRAFFIC_STAT: parcial de sessão longa, com os totais acumulados desde o início. */
+const isInterimLog = (logid: string | undefined) => /^\d{4}000020$/.test(logid ?? '');
+
+interface SessionEntry {
+  ev: SyslogEvent;
+  kv: Record<string, string>;
+  order: string;
+}
+
+/**
+ * Os logs parciais repetem o total desde o início da sessão. Troca o total pelo que é novo em cada log
+ * e marca as continuações, para a sessão contar uma vez e os bytes não se repetirem.
+ */
+function settleSessionBytes(entries: SessionEntry[], sessions: FortiSessionTracker): void {
+  // Arquivo importado pode vir do mais novo para o mais antigo
+  const sorted = entries
+    .map((e) => ({ ...e, interim: isInterimLog(e.kv.logid) }))
+    .sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : Number(b.interim) - Number(a.interim)));
+  for (const { ev, kv, interim } of sorted) {
+    const key = [kv.devid, kv.vd, kv.sessionid, kv.srcip, kv.srcport, kv.dstip, kv.dstport].join('|');
+    const total: [number, number] = [ev.bytesSent, ev.bytesRcvd];
+    const prev = sessions.get(key);
+    if (prev && total[0] >= prev[0] && total[1] >= prev[1]) {
+      ev.bytesSent = total[0] - prev[0];
+      ev.bytesRcvd = total[1] - prev[1];
+      ev.continued = true;
+    } else if (kv.sentdelta !== undefined || kv.rcvddelta !== undefined) {
+      const sent = Math.min(total[0], Number(kv.sentdelta) || 0);
+      const rcvd = Math.min(total[1], Number(kv.rcvddelta) || 0);
+      if (sent + rcvd < total[0] + total[1]) ev.continued = true;
+      ev.bytesSent = sent;
+      ev.bytesRcvd = rcvd;
+    }
+    sessions.delete(key);
+    if (!interim) continue;
+    sessions.set(key, total);
+    if (sessions.size > MAX_TRACKED_SESSIONS) {
+      const oldest = sessions.keys().next().value;
+      if (oldest !== undefined) sessions.delete(oldest);
+    }
+  }
+}
+
+/** Endereço de NAT informado de fato (o FortiOS usa 0.0.0.0 quando não houve tradução). */
+const natIp = (ip: string | undefined) => (ip && ip !== '0.0.0.0' && ip !== '::' ? ip : null);
+
 export function parseFortiGateSyslog(
   rawText: string,
   source: SyslogEvent['source'],
   /** Chamado com cada linha que não pôde ser interpretada. */
-  onSkip?: (line: string) => void
+  onSkip?: (line: string) => void,
+  /** Sessões abertas entre uma chamada e outra (receptor UDP). Sem ele, vale só para este texto. */
+  sessions: FortiSessionTracker = new Map()
 ): SyslogEvent[] {
   const lines = rawText
     .split(/\r?\n/)
@@ -88,6 +143,7 @@ export function parseFortiGateSyslog(
     .filter(Boolean);
 
   const events: SyslogEvent[] = [];
+  const sessionLogs: SessionEntry[] = [];
   const ingestedAt = new Date().toISOString();
 
   for (const line of lines) {
@@ -134,7 +190,14 @@ export function parseFortiGateSyslog(
       kv.policyname ||
       (kv.policyid && kv.policyid !== '0' ? `Policy-${kv.policyid}` : null);
 
-    events.push({
+    const dnat = (kv.trandisp || '').toLowerCase().includes('dnat');
+    const snat = (kv.trandisp || '').toLowerCase().includes('snat');
+    const tranIp = natIp(kv.tranip);
+    // Alguns formatos trazem o destino traduzido em transip
+    const natDst = tranIp ?? (dnat && !snat ? natIp(kv.transip) : null);
+    const natSrc = dnat && !snat ? null : natIp(kv.transip);
+
+    const ev: SyslogEvent = {
       id: crypto.randomUUID(),
       timestamp,
       firewallHost: kv.devname || kv.devid || 'FortiGate',
@@ -151,13 +214,13 @@ export function parseFortiGateSyslog(
       dstIp: kv.dstip || '-',
       dstPort: toIntOrNull(kv.dstport),
       dstZone: kv.dstintf || '-',
-      natSrcIp: kv.transip || null,
-      natSrcPort: toIntOrNull(kv.transport),
-      natDstIp: kv.trandisp === 'dnat' ? kv.transip || null : null,
-      natDstPort: kv.trandisp === 'dnat' ? toIntOrNull(kv.transport) : null,
+      natSrcIp: natSrc,
+      natSrcPort: natSrc ? toIntOrNull(kv.transport) : null,
+      natDstIp: natDst,
+      natDstPort: natDst ? toIntOrNull(tranIp ? kv.tranport : kv.transport) : null,
       protocol: serviceLabel,
       ruleRef,
-      natRuleRef: kv.transip ? `NAT-${kv.policyid || 'VIP'}` : null,
+      natRuleRef: natSrc || natDst ? `NAT-${kv.policyid || 'VIP'}` : null,
       bytesSent: Number(kv.sentbyte || 0) || 0,
       bytesRcvd: Number(kv.rcvdbyte || 0) || 0,
       appName: kv.app || kv.service || null,
@@ -166,9 +229,14 @@ export function parseFortiGateSyslog(
       raw: line,
       source,
       ingestedAt,
-    });
+    };
+    events.push(ev);
+    if (type === 'traffic' && kv.sessionid && (kv.sentbyte || kv.rcvdbyte)) {
+      sessionLogs.push({ ev, kv, order: (kv.eventtime || '').padStart(20, '0') + timestamp });
+    }
   }
 
+  settleSessionBytes(sessionLogs, sessions);
   return events;
 }
 

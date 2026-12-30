@@ -371,7 +371,7 @@ function AuditReportView({
                           {iface.ip}
                         </td>
                         <td className="py-2 px-3 font-mono tabular-nums text-[var(--fw-text-body)]">
-                          {iface.linkStatus.toUpperCase()} ({iface.linkSpeedMbps} Mbps)
+                          {iface.linkStatus.toUpperCase()}{iface.linkSpeedMbps > 0 ? ` (${iface.linkSpeedMbps} Mbps)` : ''}
                         </td>
                         <td className="py-2 px-3 text-right font-mono tabular-nums text-[var(--fw-heading)]">
                           {iface.rxMbps.toFixed(1)} Mbps

@@ -311,6 +311,8 @@ Tudo que é genérico existe onde faz sentido; só muda o que depende da API ou 
 | Leitura do S3 (Flow Logs, WAF, ALB) | — | — | ✅ |
 | Regras / NATs sem uso, relatório de auditoria | ✅ | ✅ (VIPs) | — |
 | **Analista de IA** (contexto próprio por ambiente) | ✅ | ✅ | ✅ |
+| **Consumo e recursos** (leitura contínua por SNMP ou API) | ✅ | ✅ + VPN, SD-WAN, HA e sensores | — |
+| **Histórico de configuração** (snapshot diário) | ✅ | ✅ | — |
 | Exportação de script CLI | ✅ | ✅ | — |
 | Sincronização ao vivo via API | SonicOS REST | FortiOS REST v2 | — |
 

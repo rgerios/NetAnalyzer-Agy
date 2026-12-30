@@ -82,7 +82,7 @@ export function rowsFromEvents(events: SyslogEvent[]): RadarRow[] {
       };
       map.set(key, r);
     }
-    r.c += 1;
+    if (!ev.continued) r.c += 1;
     r.bytes += (ev.bytesSent || 0) + (ev.bytesRcvd || 0);
     const seen = ev.ingestedAt || ev.timestamp || null;
     if (seen && (!r.last || seen > r.last)) r.last = seen;

@@ -58,7 +58,7 @@ export function SnmpSettingsCard({ vendor, connection, onOverviewUpdated }: Snmp
           text: `Funcionou. CPU ${pct(t.cpuPercent)}, memória ${pct(t.memoryPercent)}, conexões ${t.activeConnections?.toLocaleString('pt-BR') ?? 'não informadas'}, ${t.interfaces} interfaces lidas.`,
         });
       } else {
-        setFeedback({ ok: true, text: 'SNMP desligado. A banda continua sendo lida pela API.' });
+        setFeedback({ ok: true, text: 'SNMP desligado. A leitura continua pela API, a cada minuto.' });
       }
     } catch {
       setFeedback({ ok: false, text: 'Sem resposta do servidor. Tente de novo.' });
@@ -77,7 +77,8 @@ export function SnmpSettingsCard({ vendor, connection, onOverviewUpdated }: Snmp
           Leitura contínua por SNMP
         </h2>
         <p className="text-xs text-[var(--fw-text-muted)] mt-1">
-          Lê CPU, memória, conexões e banda por interface a cada 15 segundos, no mesmo endereço da conexão da API
+          Lê CPU, memória, conexões e banda por interface a cada 15 segundos
+          {vendor === 'fortigate' ? ', além de VPNs, SD-WAN, cluster, disco e sensores a cada minuto' : ''}, no mesmo endereço da conexão da API
           {connection.host ? ` (${connection.host})` : ''}.
         </p>
       </div>
@@ -103,7 +104,7 @@ export function SnmpSettingsCard({ vendor, connection, onOverviewUpdated }: Snmp
 
       {version === '2c' ? (
         <label className="block">
-          <span className={LABEL}>Community de leitura (Get Community Name)</span>
+          <span className={LABEL}>Community de leitura{vendor === 'sonicwall' ? ' (Get Community Name)' : ''}</span>
           <input type="password" autoComplete="new-password" value={community} onChange={(e) => setCommunity(e.target.value)} placeholder={keep(saved?.hasCommunity)} className={FIELD} />
         </label>
       ) : (
@@ -164,7 +165,9 @@ export function SnmpSettingsCard({ vendor, connection, onOverviewUpdated }: Snmp
 
       <div className="flex items-center justify-between gap-3">
         <span className="text-[11px] text-[var(--fw-text-muted)]">
-          No SonicWall: Device → Settings → SNMP, e libere SNMP na interface ou VPN por onde este servidor chega
+          {vendor === 'fortigate'
+            ? 'No FortiGate: System → SNMP (ligue o agente, crie o usuário ou a community e inclua o IP deste servidor) e marque SNMP em Administrative Access na interface por onde ele chega'
+            : 'No SonicWall: Device → Settings → SNMP, e libere SNMP na interface ou VPN por onde este servidor chega'}
         </span>
         <button
           type="submit"

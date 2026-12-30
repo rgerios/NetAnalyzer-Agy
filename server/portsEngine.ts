@@ -33,17 +33,18 @@ export function buildPortStats(
     if (port === null || port === undefined || !Number.isInteger(port) || port < 0 || port > 65535) continue;
     if (ev.action === 'system') continue;
     if (include && !include(ev)) continue;
-    counted += 1;
+    const isNew = ev.continued ? 0 : 1;
+    counted += isNew;
     let a = byPort.get(port);
     if (!a) {
       a = { connections: 0, blocked: 0, bytes: 0, protos: new Map(), src: new Set(), dst: new Set() };
       byPort.set(port, a);
     }
-    a.connections += 1;
+    a.connections += isNew;
     if (isBlockedAction(ev.action)) a.blocked += 1;
     a.bytes += (ev.bytesSent || 0) + (ev.bytesRcvd || 0);
     const proto = (ev.protocol || '').toLowerCase().split('/')[0] || 'tcp';
-    a.protos.set(proto, (a.protos.get(proto) ?? 0) + 1);
+    a.protos.set(proto, (a.protos.get(proto) ?? 0) + isNew);
     if (ev.srcIp && a.src.size < MAX_TRACKED_IPS) a.src.add(ev.srcIp);
     if (ev.dstIp && a.dst.size < MAX_TRACKED_IPS) a.dst.add(ev.dstIp);
   }

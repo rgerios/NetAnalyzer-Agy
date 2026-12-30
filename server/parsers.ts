@@ -533,11 +533,12 @@ function fieldMatches(ruleVal: string, logVal: string | number | null): boolean 
   return false;
 }
 
-function ruleMatchesEvent(rule: FirewallRule, ev: SyslogEvent): boolean {
+function ruleMatchesEvent(rule: FirewallRule, ev: SyslogEvent, explicitOnly: boolean): boolean {
   const explicitRuleMatch =
     ev.ruleRef !== null &&
-    (ev.ruleRef === rule.id || ev.ruleRef.toLowerCase() === rule.name.toLowerCase());
+    (ev.ruleRef === rule.id || ev.ruleRef === `Policy-${rule.id}` || ev.ruleRef.toLowerCase() === rule.name.toLowerCase());
   if (explicitRuleMatch) return true;
+  if (explicitOnly) return false;
 
   return (
     ev.action !== 'system' &&
@@ -571,12 +572,15 @@ function natMatchesEvent(nat: NatPolicy, ev: SyslogEvent): boolean {
 export function accumulateSyslogHits(
   rules: FirewallRule[],
   nats: NatPolicy[],
-  events: SyslogEvent[]
+  allEvents: SyslogEvent[],
+  /** O log já diz qual regra valeu (FortiGate): não deduz por zona, endereço e porta. */
+  explicitRulesOnly = false
 ): void {
+  const events = allEvents.filter((ev) => !ev.continued);
   if (events.length === 0) return;
   for (const rule of rules) {
     for (const ev of events) {
-      if (ruleMatchesEvent(rule, ev)) {
+      if (ruleMatchesEvent(rule, ev, explicitRulesOnly)) {
         rule.syslogHits += 1;
         if (!rule.lastHitAt || ev.timestamp > rule.lastHitAt) rule.lastHitAt = ev.timestamp;
       }
@@ -622,6 +626,8 @@ export interface ClassifyContext {
    * "acertam" milhões de eventos e jamais seriam classificadas como sem uso.
    */
   preferApplianceHits?: boolean;
+  /** Interfaces WAN, quando as regras usam nomes de interface em vez de zonas (FortiGate). */
+  wanInterfaces?: string[];
 }
 
 function describeObservation(ctx?: ClassifyContext): string {
@@ -661,6 +667,16 @@ export function classifyPolicies(
   const rulesCounterTrusted = !!ctx?.preferApplianceHits && inputRules.some((r) => r.applianceHits > 0);
   const natsCounterTrusted = !!ctx?.preferApplianceHits && inputNats.some((n) => n.applianceHits > 0);
 
+  /** A regra vem da internet ou chega à rede interna. */
+  const touchesSensitiveZone = (rule: FirewallRule): boolean => {
+    if (!ctx?.wanInterfaces) return rule.fromZone.toUpperCase() === 'WAN' || rule.toZone.toUpperCase() === 'LAN';
+    const isWan = (name: string) => /wan/i.test(name) || ctx.wanInterfaces!.includes(name);
+    const split = (zones: string) => zones.split(', ');
+    return (
+      rule.fromZone === 'Any' || rule.toZone === 'Any' || split(rule.fromZone).some(isWan) || !split(rule.toZone).every(isWan)
+    );
+  };
+
   const rules: FirewallRule[] = sortedRules.map((rule, idx) => {
     // Sombreada por uma regra anterior mais ampla no mesmo par de zonas
     let shadowedBy: string | undefined;
@@ -694,7 +710,7 @@ export function classifyPolicies(
       rule.source.toLowerCase() === 'any' &&
       rule.destination.toLowerCase() === 'any' &&
       rule.service.toLowerCase() === 'any' &&
-      (rule.fromZone.toUpperCase() === 'WAN' || rule.toZone.toUpperCase() === 'LAN');
+      touchesSensitiveZone(rule);
 
     let status: FirewallRule['status'] = 'active';
     let findingReason = `Tráfego confirmado (${totalHits.toLocaleString('pt-BR')} acertos combinados).`;
@@ -722,9 +738,11 @@ export function classifyPolicies(
 
   const sortedNats = [...inputNats].sort((a, b) => a.priority - b.priority);
   const nats: NatPolicy[] = sortedNats.map((nat) => {
-    const totalHits = natsCounterTrusted ? nat.applianceHits : nat.applianceHits + nat.syslogHits;
+    const totalHits =
+      natsCounterTrusted && nat.hitsKnown !== false ? nat.applianceHits : nat.applianceHits + nat.syslogHits;
     const isOrphaned =
       nat.enabled &&
+      nat.referenced === undefined &&
       nat.transDestination !== 'Original' &&
       nat.origDestination !== 'Any' &&
       !isUnknown(nat.transDestination) &&
@@ -739,6 +757,11 @@ export function classifyPolicies(
     if (!nat.enabled) {
       status = 'disabled';
       findingReason = 'Política NAT desabilitada. Avaliar remoção para limpar a tabela de tradução.';
+    } else if (nat.referenced === false && totalHits === 0) {
+      status = nat.transDestination === 'Original' ? 'unused' : 'orphaned';
+      findingReason = `Nenhuma política ativa usa este objeto.${observation}`;
+    } else if (nat.hitsKnown === false && totalHits === 0) {
+      findingReason = 'O firewall não informa o contador deste item: não há prova de que esteja sem uso. Confira antes de remover.';
     } else if (isOrphaned) {
       status = 'orphaned';
       findingReason = `Zero hits e nenhuma regra de firewall ativa correspondente para o destino traduzido.${observation}`;

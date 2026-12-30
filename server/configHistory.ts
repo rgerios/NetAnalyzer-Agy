@@ -9,11 +9,12 @@ import {
   sectionLabel,
   snapshotDay,
   summarizeDiffs,
+  type CollectedSection,
   type Item,
 } from './configSnapshot.ts';
 import type { PostgresStore } from './database.ts';
 import { assertSafeApplianceTarget } from './securityGuards.ts';
-import { fetchSonicOsConfig } from './sonicosClient.ts';
+import type { FirewallVendor } from './types.ts';
 import type { ConfigSectionDiff, ConfigSectionSummary, ConfigSnapshotInfo, FirewallSiteRecord } from './types.ts';
 
 const zip = promisify(gzip);
@@ -22,6 +23,9 @@ const RETRY_MS = 60 * 60_000;
 const MAX_ITEMS_PER_SECTION = 500;
 
 interface Deps {
+  vendor: FirewallVendor;
+  /** Lê a configuração do firewall por categoria. */
+  fetchConfig: (site: FirewallSiteRecord, secret: string) => Promise<CollectedSection[]>;
   router: () => Router;
   pgStore: PostgresStore;
   sites: () => FirewallSiteRecord[];
@@ -36,7 +40,7 @@ interface Deps {
 const comparable = (a: ConfigSectionSummary | undefined, b: ConfigSectionSummary | undefined) =>
   a?.status === 'ok' && b?.status === 'ok' && Boolean(a.hash && b.hash) && a.parts === b.parts;
 
-/** Snapshot diário da configuração do SonicWall: coleta, gravação, comparação e rotas. */
+/** Snapshot diário da configuração do firewall: coleta, gravação, comparação e rotas. */
 export function createConfigHistory(deps: Deps) {
   const { pgStore } = deps;
   const latestBySite = new Map<string, ConfigSnapshotInfo | null>();
@@ -55,19 +59,12 @@ export function createConfigHistory(deps: Deps) {
     const rt = deps.lock(site);
     if (rt.syncing) throw new Error('Já existe uma leitura em andamento neste firewall. Tente de novo em um minuto.');
     if (!conn.host || !conn.passwordEncrypted) {
-      throw new Error('Salve o endereço e a senha da API em Localidades & Linux para gravar a configuração.');
+      throw new Error('Salve o endereço e a credencial da API em Localidades & Linux para gravar a configuração.');
     }
     rt.syncing = true;
     try {
       await assertSafeApplianceTarget({ host: conn.host, port: conn.port, protocol: conn.protocol });
-      const collected = await fetchSonicOsConfig({
-        host: conn.host,
-        port: conn.port,
-        protocol: conn.protocol,
-        username: conn.username,
-        password: deps.decryptSecret(conn.passwordEncrypted),
-        ignoreTlsErrors: conn.ignoreTlsErrors,
-      });
+      const collected = await deps.fetchConfig(site, deps.decryptSecret(conn.passwordEncrypted));
 
       const previous = await pgStore.listConfigSnapshots(site.id, 100);
       const sections: ConfigSectionSummary[] = [];
@@ -112,7 +109,7 @@ export function createConfigHistory(deps: Deps) {
       await pgStore.purgeConfigSnapshots(site.id).catch(() => undefined);
       const missing = sections.filter((s) => s.status !== 'ok').map((s) => s.label);
       appLog.info(
-        'sonicwall',
+        deps.vendor,
         'sync',
         `Snapshot da configuração de ${site.name} gravado`,
         `${sections.reduce((n, s) => n + s.count, 0)} item(ns)${missing.length ? `; não lidos: ${missing.join(', ')}` : ''}`
@@ -141,7 +138,7 @@ export function createConfigHistory(deps: Deps) {
       } catch (err) {
         retryAt.set(site.id, Date.now() + RETRY_MS);
         appLog.warn(
-          'sonicwall',
+          deps.vendor,
           'sync',
           `Snapshot da configuração de ${site.name} falhou; nova tentativa em 1 hora`,
           err instanceof Error ? err.message : String(err)
@@ -187,7 +184,7 @@ export function createConfigHistory(deps: Deps) {
           res.json({ snapshot: await takeSnapshot(site, 'manual') });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          appLog.warn('sonicwall', 'sync', `Snapshot manual de ${site.name} falhou`, msg);
+          appLog.warn(deps.vendor, 'sync', `Snapshot manual de ${site.name} falhou`, msg);
           res.status(502).json({ error: `Não foi possível gravar a configuração: ${msg}` });
         }
       })

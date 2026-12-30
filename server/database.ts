@@ -10,6 +10,7 @@ import {
   aggregatePortsDb,
   aggregateRadarDb,
   APPCAT_HINT_SQL,
+  CONN_COUNT_SQL,
   HOST_HINT_SQL,
 } from './dbAggregations.ts';
 import { extractDestinationHints } from '../shared/destinations.ts';
@@ -77,7 +78,7 @@ const FLOW_SELECT = `date_trunc('hour', event_at) AS b,
        split_part(COALESCE(payload_json->>'protocol', ''), '/', 1) AS proto,
        COALESCE(payload_json->>'dstPort', '') AS port,
        (action IN ('drop','deny','reset')) AS blk,
-       count(*)::bigint AS c,
+       ${CONN_COUNT_SQL} AS c,
        sum(${FLOW_NUM('bytesSent')} + ${FLOW_NUM('bytesRcvd')})::bigint AS bytes,
        max(event_at) AS last_at,
        max(NULLIF(NULLIF(payload_json->>'srcZone', '-'), '')) FILTER (WHERE length(payload_json->>'srcZone') = 2) AS zone`;
@@ -89,7 +90,7 @@ const RADAR_SELECT = `date_trunc('hour', event_at) AS b,
        COALESCE(payload_json->>'protocol', '') AS proto, COALESCE(payload_json->>'dstPort', '') AS port,
        COALESCE(payload_json->>'appName', '') AS app,
        (action IN ('drop','deny','reset')) AS blk,
-       count(*)::bigint AS c,
+       ${CONN_COUNT_SQL} AS c,
        sum(${FLOW_NUM('bytesSent')} + ${FLOW_NUM('bytesRcvd')})::bigint AS bytes,
        max(event_at) AS last_at`;
 const RADAR_COLS = 'b, src, zone, usr, dst, host, appcat, proto, port, app, blk';

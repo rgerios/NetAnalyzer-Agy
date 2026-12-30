@@ -312,6 +312,8 @@ Everything generic is available wherever it makes sense; only API- or log-specif
 | Pull from S3 (Flow Logs, WAF, ALB) | — | — | ✅ |
 | Unused rules / NATs, audit report | ✅ | ✅ (VIPs) | — |
 | **AI analyst** (context-aware per environment) | ✅ | ✅ | ✅ |
+| **Usage and resources** (continuous reading over SNMP or API) | ✅ | ✅ + VPN, SD-WAN, HA and sensors | — |
+| **Configuration history** (daily snapshot) | ✅ | ✅ | — |
 | CLI script export | ✅ | ✅ | — |
 | Live sync via API | SonicOS REST | FortiOS REST v2 | — |
 

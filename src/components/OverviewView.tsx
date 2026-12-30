@@ -714,7 +714,7 @@ export function OverviewView({
                           <td className="py-2.5 px-3 font-mono tabular-nums">
                             {iface.linkStatus === 'up' ? (
                               <span className="text-emerald-800 font-medium">
-                                UP · {iface.linkSpeedMbps}M
+                                UP{iface.linkSpeedMbps > 0 ? ` · ${iface.linkSpeedMbps}M` : ''}
                               </span>
                             ) : (
                               <span className="text-red-700 font-medium">DOWN</span>

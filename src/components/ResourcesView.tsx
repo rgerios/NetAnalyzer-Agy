@@ -10,6 +10,7 @@ import { describeInterface, interfaceIp } from '../utils/interfaceFilter.ts';
 import { axisTicks, fmtBytes, fmtMbps, formatDateTime, formatTick, RANGES } from '../utils/resourceFormat.ts';
 import { vendorApiUrl } from '../utils/vendorApi.ts';
 import { AXIS_TICK, ChartTip, ChipLegend, GRAD, nfBr, SeriesDefs, strokeFor, type TipRow } from './chartKit.tsx';
+import { DeviceHealthCard } from './DeviceHealthCard.tsx';
 import { InterfaceFilter } from './InterfaceFilter.tsx';
 
 interface Props {
@@ -565,6 +566,8 @@ export function ResourcesView({ vendor, overview, readOnly, onGoToConnect }: Pro
               )}
             </section>
           </div>
+
+          {overview.telemetry?.health && <DeviceHealthCard health={overview.telemetry.health} vpns={overview.telemetry.vpns} />}
         </>
       )}
     </div>

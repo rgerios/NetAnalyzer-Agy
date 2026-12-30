@@ -58,6 +58,8 @@ export interface SyslogEvent {
   natRuleRef: string | null;
   bytesSent: number;
   bytesRcvd: number;
+  /** Log parcial de uma sessão já contada: soma bytes, mas não é uma nova conexão. */
+  continued?: true;
   appName: string | null;
   user: string | null;
   message: string;
@@ -122,6 +124,10 @@ export interface NatPolicy {
   status: NatHealthStatus;
   findingReason: string;
   sourceOrigin: 'api' | 'exp' | 'json' | 'sample';
+  /** Falso quando o firewall não informa o contador: sem prova, o item não é dado como sem uso. */
+  hitsKnown?: boolean;
+  /** Se alguma política usa o objeto, quando o firewall permite saber (VIP e IP Pool do FortiGate). */
+  referenced?: boolean;
 }
 
 export interface UdpUnmatchedSource {
@@ -177,6 +183,8 @@ export interface InterfaceTelemetry {
   txErrors: number;
   utilizationPercent: number;
   role: 'wan-primary' | 'wan-failover' | 'internal';
+  /** Desligada na configuração: link fora do ar é o esperado. */
+  adminDown?: boolean;
 }
 
 export interface VpnTunnelStatus {
@@ -195,10 +203,31 @@ export interface SecurityServiceLicense {
   expiresAt: string | null;
 }
 
+export interface SdwanLinkHealth {
+  check: string;
+  iface: string;
+  alive: boolean;
+  latencyMs: number | null;
+  jitterMs: number | null;
+  lossPercent: number | null;
+}
+
+/** Saúde do equipamento além de CPU, memória e banda (hoje, FortiGate por API ou SNMP). */
+export interface DeviceHealth {
+  at: string;
+  diskPercent: number | null;
+  /** Sessões novas por segundo. */
+  sessionRate: number | null;
+  ha: { mode: string; members: Array<{ name: string; inSync: boolean | null }> } | null;
+  sdwan: SdwanLinkHealth[];
+  sensors: Array<{ name: string; value: string; alarm: boolean }>;
+}
+
 export interface TelemetrySnapshot {
   interfaces: InterfaceTelemetry[];
   vpns: VpnTunnelStatus[];
   licenses: SecurityServiceLicense[];
+  health?: DeviceHealth;
 }
 
 export interface RetentionStatus {

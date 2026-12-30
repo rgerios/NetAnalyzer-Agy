@@ -171,7 +171,7 @@ export function exportAuditReportPdf(report: AuditReportData): void {
         i.zone,
         i.ip,
         i.linkStatus.toUpperCase(),
-        `${i.linkSpeedMbps} Mbps`,
+        i.linkSpeedMbps > 0 ? `${i.linkSpeedMbps} Mbps` : '-',
         `${i.rxMbps.toFixed(1)} Mbps`,
         `${i.txMbps.toFixed(1)} Mbps`,
         `${i.utilizationPercent.toFixed(1)}%`,

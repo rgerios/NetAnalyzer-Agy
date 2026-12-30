@@ -34,7 +34,7 @@ import {
   toSyncStatus,
   type SiteRuntime,
 } from './engineHelpers.ts';
-import { fetchFortiOsAudit } from './fortigateClient.ts';
+import { fetchFortiOsAudit, fetchFortiOsConfig, fetchFortiOsLive } from './fortigateClient.ts';
 import { generateFortiOsCli, parseFortiGateSyslog } from './fortigateParsers.ts';
 import { createFortiGateSampleDataset } from './fortigateSampleData.ts';
 import {
@@ -63,9 +63,10 @@ import { createAwsSampleDataset } from './awsSampleData.ts';
 import { createSampleDataset } from './sampleData.ts';
 import { AlertEventBuffer, BOTNET_WINDOW_MS } from './alertBuffer.ts';
 import { applyLiveReading, bucketInterfaces, bucketMetrics, summarizeInterfaces, usageBucketSeconds, LiveSiteTelemetry, metricBucketSeconds, sampleFromReading } from './liveTelemetry.ts';
-import { readSonicWallSnmp, type SnmpParams } from './snmpClient.ts';
+import { readFortiGateSnmp, readSonicWallSnmp, type SnmpParams, type SnmpReading } from './snmpClient.ts';
 import { createConfigHistory } from './configHistory.ts';
-import { fetchSonicOsAudit, fetchSonicOsInterfaceCounters, wasApiPasswordExpired } from './sonicosClient.ts';
+import { formatUptimeSeconds } from './clientUtils.ts';
+import { fetchSonicOsAudit, fetchSonicOsConfig, fetchSonicOsInterfaceCounters, wasApiPasswordExpired } from './sonicosClient.ts';
 import { SyslogUdpReceiver } from './syslogUdp.ts';
 import { buildResourceContext, type ResourceHistory } from './resourceContext.ts';
 import { registerAiAndLogsRoutes } from './routes/aiAndLogsRoutes.ts';
@@ -93,7 +94,9 @@ import type {
   OverviewAlert,
   SnmpConfigStored,
   SyslogEvent,
+  DeviceHealth,
   TelemetrySnapshot,
+  VpnTunnelStatus,
   UdpListenerConfig,
   UdpListenerStatus,
   UdpUnmatchedSource,
@@ -108,6 +111,7 @@ const MAX_RESOLVED_ALERTS = 300;
 const MAX_CONFIG_CHANGES = 50;
 /** Aumentar quando a leitura das políticas do SonicWall mudar de forma (ver parseSonicOsJson). */
 const POLICY_FORMAT = 2;
+const FORTI_POLICY_FORMAT = 1;
 /** Sem banco: 7 dias de uma amostra por minuto seria pesado no arquivo; guarda cerca de 1,5 dia. */
 const MAX_LOCAL_METRICS = 2016;
 /** Folga sobre os 30 dias do maior gráfico, para o mês aparecer sempre inteiro. */
@@ -402,6 +406,9 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       observedSince: site.hitsObservedSince,
       uptimeSeconds: site.appliance.uptimeSeconds,
       preferApplianceHits: true,
+      ...(vendor === 'fortigate'
+        ? { wanInterfaces: site.telemetry.interfaces.filter((i) => i.role !== 'internal').map((i) => i.name) }
+        : {}),
     });
     site.rules = classified.rules;
     site.nats = classified.nats;
@@ -603,7 +610,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
 
     if (!site.hitsObservedSince) site.hitsObservedSince = new Date().toISOString();
     if (site.rules.length > 0 || site.nats.length > 0) {
-      accumulateSyslogHits(site.rules, site.nats, newEvents);
+      accumulateSyslogHits(site.rules, site.nats, newEvents, vendor === 'fortigate');
       classifyDirty.add(site.id);
     }
 
@@ -734,6 +741,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
             interfaces: Array.isArray(raw.telemetry.interfaces) ? raw.telemetry.interfaces : [],
             vpns: Array.isArray(raw.telemetry.vpns) ? raw.telemetry.vpns : [],
             licenses: Array.isArray(raw.telemetry.licenses) ? raw.telemetry.licenses : [],
+            ...(raw.telemetry.health ? { health: raw.telemetry.health } : {}),
           }
         : { ...EMPTY_TELEMETRY },
       alertSettings: normalizeAlertSettings(raw.alertSettings),
@@ -1377,6 +1385,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     busy: boolean;
     nextSnmpMs: number;
     nextApiMs: number;
+    nextExtrasMs: number;
     snmpError: string | null;
     apiError: string | null;
   }
@@ -1385,7 +1394,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
   function liveOf(site: FirewallSiteRecord): LiveState {
     let st = liveStates.get(site.id);
     if (!st) {
-      st = { data: new LiveSiteTelemetry(), busy: false, nextSnmpMs: 0, nextApiMs: 0, snmpError: null, apiError: null };
+      st = { data: new LiveSiteTelemetry(), busy: false, nextSnmpMs: 0, nextApiMs: 0, nextExtrasMs: 0, snmpError: null, apiError: null };
       liveStates.set(site.id, st);
     }
     return st;
@@ -1408,11 +1417,48 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     };
   }
 
-  async function readSnmp(site: FirewallSiteRecord) {
+  /** Leva VPNs, SD-WAN, disco, HA e sensores para os dados do painel; nulo = não lido, mantém. */
+  function applyExtras(site: FirewallSiteRecord, vpns: VpnTunnelStatus[] | null, health: Partial<DeviceHealth>): void {
+    const none: DeviceHealth = { at: '', diskPercent: null, sessionRate: null, ha: null, sdwan: [], sensors: [] };
+    site.telemetry = {
+      ...site.telemetry,
+      ...(vpns ? { vpns } : {}),
+      health: { ...none, ...site.telemetry.health, ...health, at: new Date().toISOString() },
+    };
+  }
+
+  const fortiParamsOf = (site: FirewallSiteRecord, secret: string) => ({
+    host: site.connection.host,
+    port: site.connection.port,
+    protocol: site.connection.protocol,
+    token: secret,
+    vdom: site.connection.vdom,
+    ignoreTlsErrors: site.connection.ignoreTlsErrors,
+  });
+
+  async function readSnmp(site: FirewallSiteRecord, withExtras = true): Promise<SnmpReading> {
     const params = snmpParamsOf(site);
     if (!params) throw new Error('Informe o endereço do firewall antes de configurar o SNMP.');
     await assertSafeApplianceTarget({ host: params.host, port: params.port, protocol: 'http' });
-    return readSonicWallSnmp(params);
+    if (vendor !== 'fortigate') return readSonicWallSnmp(params);
+    const { extras, ...reading } = await readFortiGateSnmp(params, withExtras);
+    if (extras) {
+      const { sensors, sdwan, ...rest } = extras.health;
+      // Vazio por SNMP pode ser só tabela não exposta: fica o que a API leu
+      applyExtras(site, extras.vpns?.length ? extras.vpns : null, {
+        ...rest,
+        ...(sensors.length ? { sensors } : {}),
+        ...(sdwan.length ? { sdwan } : {}),
+      });
+      if (extras.uptimeSeconds) {
+        site.appliance = {
+          ...site.appliance,
+          uptimeSeconds: extras.uptimeSeconds,
+          uptimeFormatted: formatUptimeSeconds(extras.uptimeSeconds),
+        };
+      }
+    }
+    return reading;
   }
 
   async function pollLive(site: FirewallSiteRecord): Promise<void> {
@@ -1426,7 +1472,9 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       if (!useSnmp) st.snmpError = null;
       if (useSnmp && now >= st.nextSnmpMs) {
         try {
-          const r = await readSnmp(site);
+          const extrasDue = now >= st.nextExtrasMs;
+          if (extrasDue) st.nextExtrasMs = now + 59_000;
+          const r = await readSnmp(site, extrasDue);
           if (liveStates.get(site.id) !== st) return;
           st.data.push('snmp', r, r.interfaces);
           if (st.snmpError) appLog.info(vendor, 'snmp', `Leitura SNMP de ${site.name} restabelecida`);
@@ -1452,17 +1500,29 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         st.nextApiMs = now + 59_000;
         try {
           await assertSafeApplianceTarget({ host: conn.host, port: conn.port, protocol: conn.protocol });
-          const r = await fetchSonicOsInterfaceCounters({
-            host: conn.host,
-            port: conn.port,
-            protocol: conn.protocol,
-            username: conn.username,
-            password: authManager.decryptSecret(conn.passwordEncrypted),
-            ignoreTlsErrors: conn.ignoreTlsErrors,
-          });
-          if (liveStates.get(site.id) !== st) return;
-          const none = { cpuPercent: null, memoryPercent: null, activeConnections: null, maxConnections: null };
-          st.data.push('api', { atMs: r.atMs, ...none }, r.interfaces);
+          const secret = authManager.decryptSecret(conn.passwordEncrypted);
+          if (vendor === 'fortigate') {
+            const r = await fetchFortiOsLive(fortiParamsOf(site, secret));
+            if (liveStates.get(site.id) !== st) return;
+            st.data.push('api', r, r.interfaces);
+            applyExtras(site, r.vpns, {
+              diskPercent: r.diskPercent,
+              sessionRate: r.sessionRate,
+              ...(r.sdwan ? { sdwan: r.sdwan } : {}),
+            });
+          } else {
+            const r = await fetchSonicOsInterfaceCounters({
+              host: conn.host,
+              port: conn.port,
+              protocol: conn.protocol,
+              username: conn.username,
+              password: secret,
+              ignoreTlsErrors: conn.ignoreTlsErrors,
+            });
+            if (liveStates.get(site.id) !== st) return;
+            const none = { cpuPercent: null, memoryPercent: null, activeConnections: null, maxConnections: null };
+            st.data.push('api', { atMs: r.atMs, ...none }, r.interfaces);
+          }
           st.apiError = null;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -1630,7 +1690,13 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         if (!audit.rulesOk) {
           appLog.warn(vendor, 'sync', `${site.name}: o firewall não entregou as políticas; mantida a última lista lida`);
         }
-        nextNats = audit.nats;
+        nextNats = [
+          ...audit.nats,
+          ...previousNats.filter((n) => n.sourceOrigin === 'api' && audit.natsFailed.some((prefix) => n.id.startsWith(prefix))),
+        ];
+        if (audit.natsFailed.length > 0) {
+          appLog.warn(vendor, 'sync', `${site.name}: parte dos VIPs e NATs não foi lida; mantida a última lista lida`);
+        }
         site.telemetry = deriveInterfaceThroughput(
           site.telemetry,
           site.appliance.lastSyncAt,
@@ -1717,7 +1783,8 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       }
 
       // Quando a leitura das políticas muda, a primeira coleta difere em tudo sem que nada tenha mudado
-      const sameFormat = vendor !== 'sonicwall' || previousFormat === POLICY_FORMAT;
+      const sameFormat = previousFormat === (vendor === 'fortigate' ? FORTI_POLICY_FORMAT : POLICY_FORMAT);
+      if (vendor === 'fortigate') site.appliance.policyFormat = FORTI_POLICY_FORMAT;
       if (vendor === 'sonicwall') {
         site.appliance.policyFormat = POLICY_FORMAT;
         if (!sameFormat) {
@@ -1804,8 +1871,20 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
   }
 
   const configHistory =
-    vendor === 'sonicwall' && usePg
+    !isAws && usePg
       ? createConfigHistory({
+          vendor,
+          fetchConfig: (site, secret) =>
+            vendor === 'fortigate'
+              ? fetchFortiOsConfig(fortiParamsOf(site, secret))
+              : fetchSonicOsConfig({
+                  host: site.connection.host,
+                  port: site.connection.port,
+                  protocol: site.connection.protocol,
+                  username: site.connection.username,
+                  password: secret,
+                  ignoreTlsErrors: site.connection.ignoreTlsErrors,
+                }),
           router: () => router,
           pgStore,
           sites: () => Object.values(store.sites),
@@ -2339,8 +2418,8 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     '/snmp',
     asyncRoute(async (req, res) => {
       const site = siteFor(req);
-      if (vendor !== 'sonicwall') {
-        res.status(400).json({ error: 'A leitura por SNMP está disponível para SonicWall.' });
+      if (isAws) {
+        res.status(400).json({ error: 'A leitura por SNMP vale só para firewalls.' });
         return;
       }
       const b = (req.body ?? {}) as Record<string, unknown>;
@@ -3087,7 +3166,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     timers.push(setInterval(flushUdpBuffer, 250));
     timers.push(setInterval(() => void flushPendingInserts(), 1000));
     timers.push(setInterval(() => void evaluateAllSites(), 15_000));
-    if (vendor === 'sonicwall') {
+    if (!isAws) {
       timers.push(
         setInterval(() => {
           for (const site of Object.values(store.sites)) {

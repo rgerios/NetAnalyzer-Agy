@@ -173,7 +173,7 @@ function isCriticalSystemEvent(ev: SyslogEvent): boolean {
 
 /** Site negado pelo filtro de conteúdo: política de navegação, não varredura. */
 function isWebFilterBlock(ev: SyslogEvent): boolean {
-  return /^web ?site access denied/i.test(ev.message);
+  return /^web ?site access denied|^url (belongs to a (denied|blocked) category|was blocked)/i.test(ev.message);
 }
 
 /** Máquina da rede tentando falar com endereço marcado como botnet. */
@@ -242,6 +242,9 @@ export function evaluateOverviewAlerts(
   // 1. Bandwidth threshold & link-down alerts
   for (const iface of telemetry.interfaces) {
     if (iface.linkStatus === 'down') {
+      // FortiGate lista todas as portas: desligada na configuração ou nunca usada não é queda
+      if (iface.adminDown) continue;
+      if (vendor === 'fortigate' && iface.role === 'internal' && iface.rxBytes + iface.txBytes === 0) continue;
       // Portas internas sem cabo são comuns: só é crítico em WAN.
       const isWan = iface.role !== 'internal';
       alerts.push({
@@ -304,6 +307,42 @@ export function evaluateOverviewAlerts(
         });
       }
     }
+  }
+
+  // SD-WAN com o cabo ligado, mas sem resposta do outro lado: o link físico não mostra
+  for (const link of telemetry.health?.sdwan ?? []) {
+    if (link.alive) continue;
+    alerts.push({
+      id: `sdwan-down-${link.check}-${link.iface}`,
+      severity: 'critical',
+      category: 'link-down',
+      title: `Link SD-WAN sem resposta: ${link.iface}`,
+      description: `O teste "${link.check}" do SD-WAN falhou na interface ${link.iface}. O tráfego deve estar saindo pelos outros links.`,
+      metricValue: 'SEM RESPOSTA',
+      interfaceName: link.iface,
+    });
+  }
+  for (const sensor of telemetry.health?.sensors ?? []) {
+    if (!sensor.alarm) continue;
+    alerts.push({
+      id: `sensor-${sensor.name}`,
+      severity: 'critical',
+      category: 'resource',
+      title: `Sensor em alarme: ${sensor.name}`,
+      description: `O ${vendorLabel} informa que o sensor "${sensor.name}" passou do limite (leitura: ${sensor.value}).`,
+      metricValue: sensor.value || 'ALARME',
+    });
+  }
+  const unsynced = telemetry.health?.ha?.members.filter((m) => m.inSync === false) ?? [];
+  if (unsynced.length > 0) {
+    alerts.push({
+      id: 'ha-unsynced',
+      severity: 'warning',
+      category: 'resource',
+      title: 'Cluster HA fora de sincronia',
+      description: `Sem sincronia de configuração: ${unsynced.map((m) => m.name).join(', ')}. Numa troca de equipamento, a configuração pode estar desatualizada.`,
+      metricValue: `${unsynced.length} equipamento(s)`,
+    });
   }
 
   if (settings.alertOnLicense) {

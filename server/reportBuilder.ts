@@ -154,7 +154,7 @@ export function renderReportMarkdown(report: AuditReportData): string {
           `| :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: |`,
           ...telemetry.interfaces.map(
             (i) =>
-              `| ${i.name} | ${i.zone} | ${i.ip} | ${i.linkStatus.toUpperCase()} | ${i.linkSpeedMbps} Mbps | ${i.rxMbps} Mbps | ${i.txMbps} Mbps | ${i.utilizationPercent}% |`
+              `| ${i.name} | ${i.zone} | ${i.ip} | ${i.linkStatus.toUpperCase()} | ${i.linkSpeedMbps > 0 ? `${i.linkSpeedMbps} Mbps` : '-'} | ${i.rxMbps} Mbps | ${i.txMbps} Mbps | ${i.utilizationPercent}% |`
           ),
           ``,
         ]
@@ -341,7 +341,7 @@ export function renderReportHtml(report: AuditReportData, branding?: ReportBrand
         <td class="mono">${escapeHtml(i.zone)}</td>
         <td class="mono">${escapeHtml(i.ip)}</td>
         <td><strong>${escapeHtml(i.linkStatus.toUpperCase())}</strong></td>
-        <td class="num">${i.linkSpeedMbps} Mbps</td>
+        <td class="num">${i.linkSpeedMbps > 0 ? `${i.linkSpeedMbps} Mbps` : '-'}</td>
         <td class="num">${i.rxMbps.toFixed(1)} Mbps</td>
         <td class="num">${i.txMbps.toFixed(1)} Mbps</td>
         <td class="num">${i.utilizationPercent.toFixed(1)}%</td>

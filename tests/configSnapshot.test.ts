@@ -166,6 +166,7 @@ describe('histórico no PostgreSQL', { skip: !URL_PG || !LAN_IP }, () => {
     };
     const lock = { syncing: false };
     const history = createConfigHistory({
+      vendor: 'sonicwall', fetchConfig: (s, password) => fetchSonicOsConfig({ ...s.connection, password }),
       router: () => { throw new Error('sem rotas'); }, pgStore: store, sites: () => [site] as never, siteFor: () => site as never,
       asyncRoute: (h) => h as never, lock: () => lock, decryptSecret: () => 'p', onSnapshot: () => undefined,
     });

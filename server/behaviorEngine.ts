@@ -123,7 +123,7 @@ export function groupsFromEvents(events: SyslogEvent[]): BehaviorGroup[] {
       const z = zoneCountry(ev.srcZone);
       if (z) g.zone = z;
     }
-    g.c += 1;
+    if (!ev.continued) g.c += 1;
     g.bytes += (ev.bytesSent || 0) + (ev.bytesRcvd || 0);
     if (seen && (!g.last || seen > g.last)) g.last = seen;
   }

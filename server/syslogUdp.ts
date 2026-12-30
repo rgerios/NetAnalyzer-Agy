@@ -1,11 +1,12 @@
 import dgram from 'node:dgram';
-import { parseFortiGateSyslog } from './fortigateParsers.ts';
+import { parseFortiGateSyslog, type FortiSessionTracker } from './fortigateParsers.ts';
 import { parseSonicWallSyslog } from './parsers.ts';
 import type { FirewallVendor, SyslogEvent, UdpListenerStatus } from './types.ts';
 
 export class SyslogUdpReceiver {
   private socket: dgram.Socket | null = null;
   private vendor: FirewallVendor;
+  private fortiSessions: FortiSessionTracker = new Map();
   private status: UdpListenerStatus;
   private onEventsCallback: (events: SyslogEvent[], remoteAddress: string) => void;
   private onSkippedCallback?: (line: string, remoteAddress: string) => void;
@@ -55,7 +56,7 @@ export class SyslogUdpReceiver {
         const onSkip = this.onSkippedCallback ? (line: string) => this.onSkippedCallback?.(line, rinfo.address) : undefined;
         const parsed =
           this.vendor === 'fortigate'
-            ? parseFortiGateSyslog(text, 'udp', onSkip)
+            ? parseFortiGateSyslog(text, 'udp', onSkip, this.fortiSessions)
             : parseSonicWallSyslog(text, 'udp', onSkip);
         if (parsed.length > 0) {
           this.status.packetsReceived += parsed.length;

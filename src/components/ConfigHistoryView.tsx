@@ -20,6 +20,10 @@ const FIELD_LABELS: Record<string, string> = {
   users: 'Usuários', zone: 'Zona', translated_source: 'Origem traduzida', translated_destination: 'Destino traduzido',
   translated_service: 'Serviço traduzido', inbound: 'Interface de entrada', outbound: 'Interface de saída', host: 'Host', network: 'Rede',
   gateway: 'Gateway', address_object: 'Objetos de endereço', address_group: 'Grupos de endereço', service_object: 'Objetos de serviço', service_group: 'Grupos de serviço',
+  status: 'Estado', comments: 'Comentário', srcintf: 'Interface de origem', dstintf: 'Interface de destino', srcaddr: 'Origem', dstaddr: 'Destino',
+  groups: 'Grupos de usuários', nat: 'NAT', ippool: 'Usa IP Pool', poolname: 'IP Pool', logtraffic: 'Registro de log', 'utm-status': 'Perfis de segurança',
+  extip: 'IP externo', extintf: 'Interface externa', mappedip: 'IP interno', extport: 'Porta externa', mappedport: 'Porta interna', portforward: 'Redireciona porta',
+  startip: 'IP inicial', endip: 'IP final', member: 'Membros', subnet: 'Rede', dst: 'Destino', device: 'Interface', distance: 'Distância',
 };
 
 function fieldLabel(path: string): string {

@@ -554,9 +554,9 @@ function AppShell() {
                 />
               )}
 
-              {activeSection === 'config-history' && activeVendor === 'sonicwall' && (
+              {activeSection === 'config-history' && activeVendor !== 'aws' && (
                 <ConfigHistoryView
-                  key={overview?.activeSite?.id ?? 'none'}
+                  key={`${activeVendor}:${overview?.activeSite?.id ?? 'none'}`}
                   vendor={activeVendor}
                   readOnly={auth.role === 'viewer'}
                 />
