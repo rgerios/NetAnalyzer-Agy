@@ -301,6 +301,7 @@ Everything generic is available wherever it makes sense; only API- or log-specif
 | Capability | SonicWall | FortiGate | AWS |
 |---|:---:|:---:|:---:|
 | Overview, alert center | ✅ | ✅ | ✅ |
+| **Email alerts** (SMTP, down and recovery, with retry), webhook and Telegram | ✅ | ✅ | ✅ |
 | Syslogs explorer + destination-port filter | ✅ | ✅ | ✅ |
 | Port ranking | ✅ | ✅ | ✅ |
 | Destinations / Sources radar | ✅ | ✅ | ✅ |

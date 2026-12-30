@@ -7,6 +7,8 @@ import type {
   AlertSettings,
   ApplianceMetadata,
   ConfigChangeEntry,
+  EmailSecurity,
+  EmailTopic,
   FirewallRule,
   FirewallVendor,
   MetricSample,
@@ -96,6 +98,20 @@ export interface FirewallSiteRecord {
   updatedAt: string;
 }
 
+export interface EmailSettings {
+  enabled: boolean;
+  host: string;
+  port: number;
+  security: EmailSecurity;
+  username: string;
+  passwordEncrypted: string;
+  from: string;
+  to: string[];
+  ignoreTlsErrors: boolean;
+  topics: EmailTopic[];
+  delayMinutes: number;
+}
+
 export interface NotificationSettings {
   enabled: boolean;
   minSeverity: AlertSeverity;
@@ -103,6 +119,7 @@ export interface NotificationSettings {
   webhookUrlEncrypted: string;
   telegramBotTokenEncrypted: string;
   telegramChatId: string;
+  email: EmailSettings;
 }
 
 export interface UdpListenerConfig {

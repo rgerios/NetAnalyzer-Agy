@@ -1,7 +1,9 @@
+import { DEFAULT_EMAIL_SETTINGS, normalizeEmailSettings, toPublicEmailConfig } from './email.ts';
 import { assertSafeOutboundUrl } from './securityGuards.ts';
 import type {
   AlertRecord,
   AlertSeverity,
+  EmailQueueStatus,
   FirewallVendor,
   NotificationPublicConfig,
   NotificationSettings,
@@ -14,6 +16,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   webhookUrlEncrypted: '',
   telegramBotTokenEncrypted: '',
   telegramChatId: '',
+  email: DEFAULT_EMAIL_SETTINGS,
 };
 
 export function normalizeNotificationSettings(
@@ -27,10 +30,15 @@ export function normalizeNotificationSettings(
     telegramBotTokenEncrypted:
       typeof raw?.telegramBotTokenEncrypted === 'string' ? raw.telegramBotTokenEncrypted : '',
     telegramChatId: typeof raw?.telegramChatId === 'string' ? raw.telegramChatId : '',
+    email: normalizeEmailSettings(raw?.email),
   };
 }
 
-export function toPublicNotificationConfig(s: NotificationSettings): NotificationPublicConfig {
+export function toPublicNotificationConfig(
+  s: NotificationSettings,
+  emailStatus: EmailQueueStatus,
+  isAdmin: boolean
+): NotificationPublicConfig {
   return {
     enabled: s.enabled,
     minSeverity: s.minSeverity,
@@ -38,6 +46,7 @@ export function toPublicNotificationConfig(s: NotificationSettings): Notificatio
     hasWebhook: Boolean(s.webhookUrlEncrypted),
     hasTelegram: Boolean(s.telegramBotTokenEncrypted && s.telegramChatId),
     telegramChatId: s.telegramChatId,
+    email: toPublicEmailConfig(s.email, emailStatus, isAdmin),
   };
 }
 

@@ -29,6 +29,7 @@ import type {
   NotificationPublicConfig,
   OverviewAlert,
 } from '../types.ts';
+import { EmailAlertSettings } from './EmailAlertSettings.tsx';
 import {
   DISMISSED_ALERTS_EVENT,
   REEVALUATE_TOASTS_EVENT,
@@ -761,7 +762,7 @@ export function OverviewAlertCenter({
                     Enviar novos alertas para os canais abaixo
                   </label>
                   <label className="inline-flex items-center gap-2 text-[var(--fw-text-body)]">
-                    Severidade mínima
+                    Severidade mínima (webhook e Telegram)
                     <select
                       value={notifConfig.minSeverity}
                       disabled={notifBusy}
@@ -872,6 +873,8 @@ export function OverviewAlertCenter({
               <p className="text-xs text-[var(--fw-text-muted)]">Carregando configuração...</p>
             )}
           </div>
+
+          {notifConfig && <EmailAlertSettings vendor={vendor} config={notifConfig.email} onSaved={setNotifConfig} />}
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-[var(--fw-border-soft)] text-xs">
             <div className="flex flex-wrap items-center gap-5">

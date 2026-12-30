@@ -300,6 +300,7 @@ Tudo que é genérico existe onde faz sentido; só muda o que depende da API ou 
 | Recurso | SonicWall | FortiGate | AWS |
 |---|:---:|:---:|:---:|
 | Visão geral, central de alertas | ✅ | ✅ | ✅ |
+| **Alertas por e-mail** (SMTP, queda e volta, com reenvio), webhook e Telegram | ✅ | ✅ | ✅ |
 | Explorador de syslogs + filtro por porta de destino | ✅ | ✅ | ✅ |
 | Ranking de portas | ✅ | ✅ | ✅ |
 | Radar de Destinos / Origens | ✅ | ✅ | ✅ |

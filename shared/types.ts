@@ -330,6 +330,35 @@ export interface NotificationPublicConfig {
   hasWebhook: boolean;
   hasTelegram: boolean;
   telegramChatId: string;
+  email: EmailPublicConfig;
+}
+
+export const EMAIL_TOPICS = ['link', 'vpn', 'collector', 'port', 'resource', 'license', 'config', 'security'] as const;
+/** O que pode ir por e-mail; cada alerta pertence a um tipo só. */
+export type EmailTopic = (typeof EMAIL_TOPICS)[number];
+export type EmailSecurity = 'starttls' | 'ssl' | 'none';
+
+export interface EmailQueueStatus {
+  queued: number;
+  lastSentAt: string | null;
+  lastError: string | null;
+}
+
+export interface EmailPublicConfig {
+  enabled: boolean;
+  configured: boolean;
+  host: string;
+  port: number;
+  security: EmailSecurity;
+  username: string;
+  hasPassword: boolean;
+  from: string;
+  to: string[];
+  ignoreTlsErrors: boolean;
+  topics: EmailTopic[];
+  /** Minutos de confirmação antes de avisar que caiu ou que voltou. */
+  delayMinutes: number;
+  status: EmailQueueStatus;
 }
 
 export interface MetricSample {

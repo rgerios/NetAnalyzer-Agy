@@ -64,6 +64,8 @@ import { createSampleDataset } from './sampleData.ts';
 import { AlertEventBuffer, BOTNET_WINDOW_MS } from './alertBuffer.ts';
 import { applyLiveReading, bucketInterfaces, bucketMetrics, summarizeInterfaces, usageBucketSeconds, LiveSiteTelemetry, metricBucketSeconds, sampleFromReading } from './liveTelemetry.ts';
 import { readFortiGateSnmp, readSonicWallSnmp, type SnmpParams, type SnmpReading } from './snmpClient.ts';
+import { mergeEmailSettings, isEmailConfigured, sendEmail } from './email.ts';
+import { createEmailAlerts, type EmailState } from './emailAlerts.ts';
 import { createConfigHistory } from './configHistory.ts';
 import { formatUptimeSeconds } from './clientUtils.ts';
 import { fetchSonicOsAudit, fetchSonicOsConfig, fetchSonicOsInterfaceCounters, wasApiPasswordExpired } from './sonicosClient.ts';
@@ -1029,6 +1031,35 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
     };
   }
 
+  const emailStateKey = `email_alerts:${vendor}`;
+  const emailStateFile = path.join(dataDir, `email-alerts-${vendor}.json`);
+  const emailAlerts = createEmailAlerts({
+    vendor,
+    load: async () =>
+      usePg
+        ? pgStore.loadSharedSetting<EmailState>(emailStateKey)
+        : (JSON.parse(await fs.readFile(emailStateFile, 'utf8')) as EmailState),
+    save: async (state) => {
+      if (usePg) return pgStore.saveSharedSetting(emailStateKey, state);
+      await fs.writeFile(`${emailStateFile}.tmp`, JSON.stringify(state), { encoding: 'utf8', mode: 0o600 });
+      await fs.rename(`${emailStateFile}.tmp`, emailStateFile);
+    },
+    send: (settings, msg) => sendEmail(settings, authManager.decryptSecret(settings.passwordEncrypted), msg),
+  });
+
+  /** A configuração é compartilhada entre os backends: relê antes de mostrar ou alterar. */
+  async function refreshNotificationSettings(): Promise<void> {
+    if (!usePg) return;
+    const shared = await pgStore.loadSharedSetting<Partial<NotificationSettings>>('notification_settings');
+    if (shared) store.notificationSettings = normalizeNotificationSettings(shared);
+  }
+
+  async function saveNotificationSettings(next: NotificationSettings): Promise<void> {
+    store.notificationSettings = next;
+    if (usePg) await pgStore.saveSharedSetting('notification_settings', next);
+    else schedulePersist();
+  }
+
   function dispatchNotification(
     site: FirewallSiteRecord,
     kind: 'opened' | 'resolved',
@@ -1157,6 +1188,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       }
       schedulePersist({ alertSiteId: site.id, delayMs: 2000 });
     }
+    emailAlerts.observe(site, site.alertRecords.filter((r) => r.status !== 'resolved'), getNotificationSettings().email, nowMs);
   }
 
   function getActiveAlerts(site: FirewallSiteRecord): OverviewAlert[] {
@@ -1170,13 +1202,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
   }
 
   async function evaluateAllSites(): Promise<void> {
-    if (usePg) {
-      // Configuração de notificação é compartilhada entre os backends
-      const shared = await pgStore
-        .loadSharedSetting<Partial<NotificationSettings>>('notification_settings')
-        .catch(() => null);
-      if (shared) store.notificationSettings = normalizeNotificationSettings(shared);
-    }
+    await refreshNotificationSettings().catch(() => undefined);
     for (const site of Object.values(store.sites)) {
       if (alertSeeding.has(site.id)) continue;
       try {
@@ -1185,6 +1211,10 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         console.error(`[${vendor}] Erro ao avaliar alertas de ${site.name}:`, err);
       }
     }
+    // Não segura a avaliação: um servidor de e-mail lento pode levar segundos por mensagem
+    void emailAlerts
+      .flush(getNotificationSettings().email, Object.keys(store.sites))
+      .catch((err) => console.error(`[${vendor}] Erro na fila de e-mails:`, err));
   }
 
   // ---------------------------------------------------------------------------
@@ -2231,22 +2261,21 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
 
   // --- Notificações ----------------------------------------------------------
 
+  const publicNotificationConfig = (res: express.Response) =>
+    toPublicNotificationConfig(getNotificationSettings(), emailAlerts.status(), res.locals.role !== 'viewer');
+
   router.get(
     '/notifications/config',
     asyncRoute(async (_req, res) => {
-      if (usePg) {
-        const shared = await pgStore.loadSharedSetting<Partial<NotificationSettings>>(
-          'notification_settings'
-        );
-        if (shared) store.notificationSettings = normalizeNotificationSettings(shared);
-      }
-      res.json(toPublicNotificationConfig(getNotificationSettings()));
+      await refreshNotificationSettings();
+      res.json(publicNotificationConfig(res));
     })
   );
 
   router.post(
     '/notifications/config',
     asyncRoute(async (req, res) => {
+      await refreshNotificationSettings();
       const prev = getNotificationSettings();
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const next: NotificationSettings = { ...prev };
@@ -2286,13 +2315,52 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
         }
       }
 
-      store.notificationSettings = next;
-      if (usePg) {
-        await pgStore.saveSharedSetting('notification_settings', next);
-      } else {
-        schedulePersist();
+      await saveNotificationSettings(next);
+      res.json(publicNotificationConfig(res));
+    })
+  );
+
+  router.post(
+    '/notifications/email',
+    asyncRoute(async (req, res) => {
+      await refreshNotificationSettings();
+      const prev = getNotificationSettings();
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      let email: NotificationSettings['email'];
+      try {
+        email = await mergeEmailSettings(prev.email, body, (plain) => authManager.encryptSecret(plain));
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Configuração de e-mail inválida.' });
+        return;
       }
-      res.json(toPublicNotificationConfig(next));
+      await saveNotificationSettings({ ...prev, email });
+      emailAlerts.retryNow();
+      res.json(publicNotificationConfig(res));
+    })
+  );
+
+  router.post(
+    '/notifications/email/test',
+    asyncRoute(async (_req, res) => {
+      await refreshNotificationSettings();
+      const { email } = getNotificationSettings();
+      if (!isEmailConfigured(email)) {
+        res.status(400).json({ error: 'Preencha e salve servidor, remetente e destinatários antes de testar.' });
+        return;
+      }
+      const text = 'Teste do NetAnalyzer: o envio de alertas por e-mail está funcionando.';
+      try {
+        const rejected = await sendEmail(email, authManager.decryptSecret(email.passwordEncrypted), {
+          id: crypto.randomUUID(),
+          subject: '[NetAnalyzer] Teste de e-mail',
+          text,
+          html: `<p style="font-family:Arial,sans-serif">${text}</p>`,
+        });
+        emailAlerts.retryNow();
+        res.json({ ok: true, rejected });
+      } catch (err) {
+        res.status(502).json({ error: err instanceof Error ? err.message : 'Falha ao enviar o e-mail de teste.' });
+      }
     })
   );
 
@@ -3141,6 +3209,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       }
     }
     await loadStoreFromStorage();
+    await emailAlerts.init();
     lap('Dados carregados do armazenamento');
     if (usePg) {
       const sites = Object.values(store.sites);
@@ -3233,6 +3302,7 @@ export function createVendorEngine(options: VendorEngineOptions): VendorEngineIn
       pendingAlertSiteIds.add(site.id);
     }
     await persistNow();
+    await emailAlerts.persist();
     await flushPendingInserts();
   }
 
